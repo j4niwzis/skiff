@@ -1041,7 +1041,11 @@ public:
     }
     if (fScroll.dragging()) {
       fScroll.release(fNowMs);
-      this->invalidateLayout();
+      // laid out as a scroll is: in a plane (or copied) quietly, the rows
+      // coming into view drawn as it flicks -- not the view invalidated
+      // whole, every row of its plane drawn again as it was let go (a
+      // frame of 17 ms on the board, where the flick's others took 6)
+      this->scrolled();
       reply.releasePointer();
       reply.handle();
     }
