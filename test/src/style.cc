@@ -1078,6 +1078,52 @@ TEST(Motion, FlingDistanceDoesNotDependOnFrameRate) {
   EXPECT_FALSE(slow.moving());
 }
 
+// A mouse sends a move a millisecond, many of them between two frames, all
+// at the frame's time: the frame's travel is theirs together, and a flick of
+// the mouse goes on as far as a finger's at its speed -- not as far as the
+// last move alone over the whole frame.
+TEST(Motion, ManyMovesAFrameFlingAsFarAsOneAFrame) {
+  const auto flick = [](int movesAFrame) {
+    ScrollGesture gesture;
+    gesture.setBounds(0.0f, 10000.0f);
+    gesture.jumpTo(1000.0f);
+    (void)gesture.press(0.0f);
+    float at = 0.0f;
+    double now = 1000.0;
+    for (int frame = 0; frame < 6; ++frame) {
+      for (int k = 0; k < movesAFrame; ++k) {
+        at -= 24.0f / static_cast<float>(movesAFrame);  // 24 px a frame of 16 ms
+        (void)gesture.drag(at, now);
+      }
+      now += 16.0;
+    }
+    gesture.release(now - 16.0);
+    for (int frame = 0; frame < 300; ++frame)
+      (void)gesture.advance(16.0);
+    return gesture.offset() - 1144.0f;  // let go at 1000 + 6 frames of 24 px
+  };
+  const float finger = flick(1), mouse = flick(16);
+  EXPECT_GT(finger, 200.0f);
+  EXPECT_NEAR(mouse, finger, 0.1f * finger);
+}
+
+// Held still a while before letting go: no flick, whatever speed it had
+// before it rested.
+TEST(Motion, RestingBeforeLettingGoDoesNotFling) {
+  ScrollGesture gesture;
+  gesture.setBounds(0.0f, 10000.0f);
+  gesture.jumpTo(1000.0f);
+  (void)gesture.press(0.0f);
+  (void)gesture.drag(-30.0f, 1000.0);
+  (void)gesture.drag(-60.0f, 1016.0);
+  gesture.release(1016.0 + 100.0);
+  const float at = gesture.offset();
+  for (int frame = 0; frame < 10; ++frame)
+    (void)gesture.advance(16.0);
+  EXPECT_EQ(gesture.offset(), at);
+  EXPECT_FALSE(gesture.moving());
+}
+
 // A node's time moves only with frames: a press between frames restyles the
 // tree, and must not hand the nodes the last frame's time as if it were now.
 struct Clocked : Node {

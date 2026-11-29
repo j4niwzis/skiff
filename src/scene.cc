@@ -357,13 +357,23 @@ public:
     }
     // Units per millisecond, smoothed: a finger stutters, and one frame is a
     // poor witness. Against the clock, or a slow frame reads as a fast flick.
-    if (fLastMs > 0.0 && nowMs > fLastMs) {
+    // From frame to frame: where it was at the first move of a frame, to
+    // where it is at the first of the next. A mouse sends many moves between
+    // two frames -- a move a millisecond, all of them at the frame's time --
+    // and the frame's travel is theirs together: taken from the last move's
+    // alone, against the whole frame's time, a flick read as a crawl and let
+    // go, the list went on a few pixels.
+    if (fLastMs <= 0.0) {
+      fLastAt = position;
+      fLastMs = nowMs;
+    } else if (nowMs > fLastMs) {
       const float sample =
           static_cast<float>((fLastAt - position) / (nowMs - fLastMs));
       fVelocity = fVelocity * (1.0f - kVelocityMix) + sample * kVelocityMix;
+      fLastAt = position;
+      fLastMs = nowMs;
     }
-    fLastAt = position;
-    fLastMs = nowMs;
+    fMovedMs = nowMs;
 
     // Past either end it follows at a fraction, which is the resistance a
     // touch surface has.
@@ -379,11 +389,17 @@ public:
     return true;
   }
 
-  void release() {
+  // Let go at NOWMS (the clock drag was given; none, a flick whatever it
+  // did since its last move): held still a while first, it stops where it
+  // is -- the finger rested, and the speed it had before is not a flick.
+  void release(double nowMs = -1.0) {
     if (!fDragging) {
       return;
     }
     fDragging = false;
+    if (nowMs >= 0.0 && nowMs - fMovedMs > kRestMs) {
+      fVelocity = 0.0f;
+    }
     if (fOffset < fLo || fOffset > fHi) {
       fVelocity = 0.0f; // let go past the end: the spring, not a flick
       fTarget = std::clamp(fOffset, fLo, fHi);
@@ -459,6 +475,8 @@ private:
   static constexpr float kFriction = 0.9975f;
   static constexpr float kMinVelocity = 0.05f;
   static constexpr float kVelocityMix = 0.35f;
+  // Held still longer than this before letting go: no flick.
+  static constexpr double kRestMs = 64.0;
   static constexpr float kOverscroll = 0.4f;
   // A wheel's glide: its time constant -- short enough to feel quick, long
   // enough to join a turn's notches.
@@ -472,6 +490,7 @@ private:
   float fPressOffset = 0.0f;
   float fLastAt = 0.0f;
   double fLastMs = 0.0;
+  double fMovedMs = 0.0;
   float fVelocity = 0.0f; // units per millisecond
   bool fDragging = false;
   bool fFlinging = false;

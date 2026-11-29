@@ -1782,7 +1782,7 @@ private:
     fArmed = false;
     if (!fGesture.dragging())
       return;
-    fGesture.release();
+    fGesture.release(nowMs());
     scene::work::mark(this->fState.fId);  // to glide on, or spring back
     reply.releasePointer();
     reply.suppressHover();
