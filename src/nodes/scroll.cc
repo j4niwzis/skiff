@@ -83,6 +83,23 @@ public:
   // not over what does not scroll with it -- a gradient behind it, which a
   // copy moved along, a little further off at every step.
   void setCopiesOnScroll(bool copies) { fCopies = copies; }
+  // Drawn into a plane of the host's, where it has one to give (layerHost):
+  // the contents into pixels of their own, on `background` -- what is behind
+  // them, the plane being opaque -- under the window, which is left clear
+  // over the view. A scroll moves where the plane shows from and draws only
+  // the rows it brings into view; what is drawn over the view, its bar with
+  // it, is drawn into the window still, over the plane. Off by default: a
+  // host has few planes, and a view drawn into the window needs none.
+  void setUsesLayer(bool uses, skia::SkColor background = skia::colorSetARGB(255, 0, 0, 0)) {
+    fUsesLayer = uses;
+    fLayerBackground = background;
+    fRingStale = true;
+    if (!uses) {
+      this->hideLayer();
+      fLayer = nullptr;
+    }
+    fState.markDamaged();
+  }
   // Whether what is in view is held there as what is above it changes -- a
   // history paging in above, a row above growing -- the view following the
   // first row in view (the default); or the view kept at its offset. A list
@@ -113,7 +130,7 @@ public:
   // is found -- copied where the host copies, else repainted.
   void scrolled() {
     this->seeAt(fScroll.offset());
-    if (skiff::scene::blitScrolling() && fCopies) {
+    if ((skiff::scene::blitScrolling() && fCopies) || fLayerActive) {
       fState.relayoutQuietly();
     } else {
       this->invalidateLayout();
@@ -129,6 +146,9 @@ public:
   // contents are let go (they are in its space), not repainted.
   void followed(float before) {
     namespace scene = skiff::scene;
+    // Its rows moved in the contents: what its plane holds of them, as they
+    // were -- drawn again, all of it.
+    fRingStale = true;
     const skia::SkRect view = fState.fBounds;
     bool whole = false;
     scene::eachChild(*this, [&](auto &contents) {
@@ -196,6 +216,15 @@ public:
   void moved(float dy) {
     namespace scene = skiff::scene;
     const skia::SkRect view = fState.fBounds;
+    // In its plane: nothing to copy -- the plane shows from elsewhere, the
+    // rows come into view drawn into it as it is drawn -- and of the window,
+    // clear over the view, only the bar repainted, which moved.
+    if (fLayerActive) {
+      const skia::SkRect bar = skia::SkRect::MakeLTRB(view.fRight - kBarReach, view.fTop, view.fRight, view.fBottom);
+      fState.fMovedDamage = scene::joined(fState.fMovedDamage, bar);
+      scene::work::mark(fState.fId);
+      return;
+    }
     if (!scene::blitScrolling() || !fCopies) {
       return;  // invalidateLayout damaged it all
     }
@@ -352,6 +381,7 @@ public:
     // moved (a fifth of the window, the rooms away from their top).
     if (fLaidOut && box != fLastBox && scene::work::provisionalDepth() == 0) {
       fState.markDamaged();
+      fRingStale = true;
     }
     // At the end and at rest, the view stays at the end, however much comes
     // above and however its own box changes (a bar opened under it): not
@@ -551,7 +581,8 @@ public:
   // there is and where the view is in it: only where there is more than
   // shows, and only while the pointer is over it or it moves.
   void draw(skiff::scene::Painting &painting, skia::SkCanvas *canvas, float alpha) {
-    this->drawContents(painting, canvas, alpha);
+    if (!this->drawIntoLayer(painting, canvas, alpha))
+      this->drawContents(painting, canvas, alpha);
     if (fExtent <= 0.0f || !(fState.fHovered || fScroll.moving() || fScroll.dragging() || fBarDragging)) {
       return;
     }
@@ -680,6 +711,136 @@ public:
     for (Ahead &one : fAhead) {
       one = Ahead{};
     }
+  }
+  // Its contents into its plane (setUsesLayer, the host's planes): what the
+  // ring does not hold of the rows around the view drawn into it, and the
+  // rows repainted in view; the plane shown where the view is, from the row
+  // at its top; the window cleared over the view, its bar drawn over that
+  // as ever. False where it cannot -- no host or no plane, a canvas turned
+  // or faded -- its plane hidden, the view drawn into the window.
+  //
+  // The ring: the contents' rows from their top in device pixels, row c at
+  // c modulo the ring's length -- and again a ring further on, so that any
+  // ring's length of rows in a row, wherever they begin, is one stretch of
+  // the plane: shown from there, nothing ever moved within it.
+  bool drawIntoLayer(skiff::scene::Painting &painting, skia::SkCanvas *canvas, float alpha) {
+    namespace scene = skiff::scene;
+    scene::LayerHost *const host = scene::layerHost();
+    const skia::SkRect view = fState.fBounds;
+    const skia::SkMatrix matrix = canvas->getTotalMatrix();
+    const bool plain = !matrix.hasPerspective() && matrix.getSkewX() == 0.0f && matrix.getSkewY() == 0.0f &&
+                       matrix.getScaleX() > 0.0f && matrix.getScaleY() > 0.0f;
+    if (!fUsesLayer || host == nullptr || !plain || alpha < 0.999f || view.isEmpty()) {
+      this->hideLayer();
+      return false;
+    }
+    const skia::SkIRect place = matrix.mapRect(view).round();
+    if (place.isEmpty()) {
+      this->hideLayer();
+      return false;
+    }
+    const int width = place.width();
+    const int height = place.height();
+    // The view's rows and some more, a part above and a part below.
+    const int ring = height + std::max(64, height / 4);
+    const float scale = matrix.getScaleY();
+    if (!fLayer || width != fLayerWidth || ring != fRing || scale != fLayerScale) {
+      this->hideLayer();
+      fLayer = host->makeLayer(width, 2 * ring);
+      fLayerWidth = width;
+      fRing = ring;
+      fLayerScale = scale;
+      fHeldFrom = fHeldTo = 0;
+      if (!fLayer)
+        return false;
+    }
+    std::size_t rowBytes = 0;
+    void *const pixels = fLayer->pixels(rowBytes);
+    skia::Sp<skia::SkSurface> surface =
+        pixels != nullptr ? skia::WrapPixels(skia::SkImageInfo::MakeN32Premul(width, 2 * ring), pixels, rowBytes)
+                          : nullptr;
+    if (!surface) {
+      this->hideLayer();
+      return false;
+    }
+    // The view shows rows [top, top + height); the ring holds [from, to).
+    const long top = std::lround(fLastOffset * scale);
+    const long from = top - (ring - height) / 2;
+    const long to = from + ring;
+    std::vector<std::pair<long, long>> rows;
+    // What is repainted in view -- the canvas cut to it -- drawn again; not
+    // where only the bar is (drawn over the plane, in the window).
+    skia::SkIRect clip = canvas->getDeviceClipBounds();
+    const int barLeft = place.fRight - static_cast<int>(std::ceil(kBarReach * matrix.getScaleX()));
+    const bool repainted = clip.intersect(place) && clip.fLeft < barLeft;
+    if (repainted) {
+      rows.emplace_back(top + (clip.fTop - place.fTop), top + (clip.fBottom - place.fTop));
+    }
+    // Something in it repainted in place, or laid out again: what is held
+    // out of view, drawn as it was (a picture come since, rows grown below),
+    // drawn again with what comes into view.
+    const bool below = std::exchange(fState.fBelowRedrawn, false);
+    if (std::exchange(fRingStale, false) || fHeldTo <= from || fHeldFrom >= to) {
+      rows.emplace_back(from, to);
+    } else {
+      if (below || repainted) {
+        fHeldFrom = std::max(fHeldFrom, top);
+        fHeldTo = std::min(fHeldTo, top + height);
+      }
+      if (from < fHeldFrom)
+        rows.emplace_back(from, fHeldFrom);
+      if (fHeldTo < to)
+        rows.emplace_back(fHeldTo, to);
+    }
+    std::ranges::sort(rows);
+    skia::SkCanvas *const into = surface->getCanvas();
+    auto *const base = static_cast<std::uint8_t *>(pixels);
+    long done = from;  // drawn up to, of the rows in order
+    for (auto [a, b] : rows) {
+      a = std::max({a, done, from});
+      b = std::min(b, to);
+      for (long c = a; c < b;) {
+        const long r = ((c % ring) + ring) % ring;
+        const long n = std::min<long>(b - c, ring - r);
+        into->save();
+        into->clipRect(skia::SkRect::MakeLTRB(0.0f, static_cast<float>(r), static_cast<float>(width),
+                                              static_cast<float>(r + n)));
+        into->drawColor(fLayerBackground, skia::SkBlendMode::kSrc);
+        // the device's row of content row c (where the window shows it) put
+        // at row r of the ring
+        into->translate(static_cast<float>(-place.fLeft), static_cast<float>(r - c + top - place.fTop));
+        into->concat(matrix);
+        scene::eachChild(*this, [&](auto &child) { scene::draw(child, painting, into, 1.0f); });
+        into->restore();
+        for (long k = 0; k < n; ++k) {
+          std::memcpy(base + static_cast<std::size_t>(r + ring + k) * rowBytes,
+                      base + static_cast<std::size_t>(r + k) * rowBytes, static_cast<std::size_t>(width) * 4u);
+        }
+        fLayer->drawn(skia::SkIRect::MakeLTRB(0, static_cast<int>(r), width, static_cast<int>(r + n)));
+        fLayer->drawn(skia::SkIRect::MakeLTRB(0, static_cast<int>(r + ring), width, static_cast<int>(r + ring + n)));
+        c += n;
+      }
+      done = std::max(done, b);
+    }
+    fHeldFrom = from;
+    fHeldTo = to;
+    fLayer->show(place, 0, static_cast<int>(((top % ring) + ring) % ring));
+    fLayerActive = true;
+    // The window over the view: clear, the plane seen through it.
+    canvas->save();
+    canvas->clipRect(view);
+    canvas->clear(skia::SkColor{0});
+    canvas->restore();
+    return true;
+  }
+  // Its plane hidden (the view drawn into the window meanwhile): what it
+  // holds drawn again, all of it, when it is shown again.
+  void hideLayer() {
+    if (fLayer && fLayerActive) {
+      fLayer->show(skia::SkIRect::MakeEmpty(), 0, 0);
+      fRingStale = true;
+    }
+    fLayerActive = false;
   }
   [[nodiscard]] bool atRest() const { return !fScroll.moving() && !fScroll.dragging() && fEdgeSpeed == 0.0f; }
 
@@ -910,6 +1071,20 @@ private:
     float scaleX = 0.0f, scaleY = 0.0f;
   };
   std::array<Ahead, 2> fAhead;
+  // Its plane (setUsesLayer), the ring of its rows: its width, the ring's
+  // length, the scale it was drawn at; the rows it holds, [fHeldFrom,
+  // fHeldTo) from the contents' top in device pixels; drawn into at the last
+  // draw; or to be drawn again whole.
+  std::shared_ptr<skiff::scene::HostLayer> fLayer;
+  int fLayerWidth = 0;
+  int fRing = 0;
+  float fLayerScale = 0.0f;
+  long fHeldFrom = 0;
+  long fHeldTo = 0;
+  skia::SkColor fLayerBackground = skia::colorSetARGB(255, 0, 0, 0);
+  bool fUsesLayer = false;
+  bool fLayerActive = false;
+  bool fRingStale = true;
   bool fDrawsAhead = false;  // off until it settles where nothing is to be drawn ahead
   // Waiting to draw ahead, until when; and the draw that does it asked for.
   bool fAheadDue = false;

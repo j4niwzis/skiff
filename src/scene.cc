@@ -48,6 +48,35 @@ inline std::vector<ScrollMove> &scrollMoves() {
   static std::vector<ScrollMove> kept;
   return kept;
 }
+// A plane a host can give a scroll view: pixels of its own, a part of which
+// is shown at a place of the window -- under the window's pixels, through
+// those the scene leaves clear -- and scrolled by where in them that part
+// begins, nothing drawn again: the display engine's layers (DE2's, on an
+// Allwinner H3). A scroll view asks for one with setUsesLayer; where the host
+// has none to give (no layerHost, or no plane left), it draws into the window
+// as ever.
+class HostLayer {
+public:
+  virtual ~HostLayer() = default;
+  // Its pixels: N32, premultiplied, `rowBytes` a row, the top row first.
+  [[nodiscard]] virtual void *pixels(std::size_t &rowBytes) = 0;
+  // Written within `rect` of its pixels: shown so from the host's next frame.
+  virtual void drawn(const skia::SkIRect &rect) = 0;
+  // Shown at `place`, in the window's pixels, its pixels from (`fromX`,
+  // `fromY`) at that place's top left; hidden where `place` is empty.
+  virtual void show(const skia::SkIRect &place, int fromX, int fromY) = 0;
+};
+class LayerHost {
+public:
+  virtual ~LayerHost() = default;
+  // A plane of `width` x `height` pixels, or none.
+  [[nodiscard]] virtual std::shared_ptr<HostLayer> makeLayer(int width, int height) = 0;
+};
+// This program's host's planes: none, by default.
+inline LayerHost *&layerHost() {
+  static LayerHost *host = nullptr;
+  return host;
+}
 // Each node's own damage in this frame, as the damage walk finds it: the
 // frame is repainted as a few rects, not their union -- a strip coming into
 // view at the bottom and something moving at the top made the whole view.
