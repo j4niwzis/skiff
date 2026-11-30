@@ -42,7 +42,7 @@ endif()
 # splice: spl::variant and spl::visit, as skiff's nodes have them -- skiff's
 # own where skiff is built, else the same tag.
 if(NOT TARGET splice)
-  CPMAddPackage(NAME splice GITHUB_REPOSITORY j4niwzis/splice GIT_TAG 8a7755a335917daf3bbfc54ef8a3a160f8445d15
+  CPMAddPackage(NAME splice GITHUB_REPOSITORY j4niwzis/splice GIT_TAG e6c656ec5153e2be09ed8308b94fd82f7d8a7094
     OPTIONS "SPLICE_TESTS OFF")
 endif()
 
