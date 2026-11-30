@@ -156,10 +156,12 @@ find_package(Skia REQUIRED
 # for Unicode's rules -- bidirectional runs, line breaks, characters. Not by
 # default: alef is C++26, so a build with this is too, and a program on C++23
 # keeps drawing text as before, one face's run at a time.
+# The one alef, here and in the installed copy's config.
+set(skiff_alef_tag 931e490378ededa455c8f2a85cf047aa4c968d0b)
 if(SKIFF_TEXT_SHAPING)
   cme_declare_port(NAME alef PROVIDES alef
     GITHUB_REPOSITORY j4niwzis/alef
-    GIT_TAG ca0dacaab3c6dd5a9dfb3fc4c2322b756f36f744
+    GIT_TAG ${skiff_alef_tag}
     LICENSE AGPL-3.0-only
     TARGETS alef)
   cme_options(alef "ALEF_TESTS OFF")
@@ -291,7 +293,7 @@ if(DEFINED ALEF_CONSTEXPR_STEPS)
     "clang's -fconstexpr-steps for splice, as alef's")
 endif()
 # The one splice, here and in the installed copy's config.
-set(skiff_splice_tag 8a7755a335917daf3bbfc54ef8a3a160f8445d15)
+set(skiff_splice_tag e6c656ec5153e2be09ed8308b94fd82f7d8a7094)
 cme_declare_port(NAME splice PROVIDES splice
   GITHUB_REPOSITORY j4niwzis/splice
   GIT_TAG ${skiff_splice_tag}
@@ -592,13 +594,59 @@ if(SKIFF_INSTALL)
   # something makes it -- "links to OpenGL::GL but the target was not
   # found", which is where a consumer of this stopped.
   set(skiff_config "include(CMakeFindDependencyMacro)\n")
+  # Skia by its CMake package where there is one -- a provider's answer, or
+  # a prefix's SkiaConfig.cmake -- with the components this was built with;
+  # by pkg-config (skia.pc) where there is none. A Skia installed with a
+  # package and no skia.pc stopped a consumer at pkg_check_modules.
   if(SKIFF_UI)
+  set(skiff_skia_asked ${skiff_skia_components} ${SKIFF_SKIA_COMPONENTS})
+  list(JOIN skiff_skia_asked " " skiff_skia_listed)
   string(APPEND skiff_config
-    "find_dependency(PkgConfig)\n"
-    "pkg_check_modules(SKIA REQUIRED skia)\n")
+    "find_package(Skia QUIET COMPONENTS ${skiff_skia_listed})\n"
+    "if(NOT TARGET Skia::skia)\n"
+    "  find_dependency(PkgConfig)\n"
+    "  pkg_check_modules(SKIA REQUIRED skia)\n"
+    "endif()\n")
   endif()
-  if(SKIFF_UI AND NOT ANDROID AND NOT SKIFF_EMSCRIPTEN)
+  # OpenGL where this linked it, and only there: a machine whose GL is not
+  # one FindOpenGL knows (OpenGL ES, a GL of its own) has no OpenGL::GL, and
+  # nothing of skiff's named it.
+  if(SKIFF_UI AND NOT ANDROID AND NOT SKIFF_EMSCRIPTEN AND TARGET OpenGL::GL)
     string(APPEND skiff_config "find_dependency(OpenGL)\n")
+  endif()
+  # And with text shaping, what the targets link besides: alef, at the
+  # commit this was built against, and HarfBuzz the way this found it.
+  # Not said, a consumer met "links to alef::alef but the target was not
+  # found".
+  if(SKIFF_TEXT_SHAPING)
+  string(APPEND skiff_config
+    "if(COMMAND cme_find_package)\n"
+    "  cme_declare_port(NAME alef PROVIDES alef\n"
+    "    GITHUB_REPOSITORY j4niwzis/alef\n"
+    "    GIT_TAG ${skiff_alef_tag}\n"
+    "    LICENSE AGPL-3.0-only\n"
+    "    TARGETS alef)\n"
+    "  cme_options(alef \"ALEF_TESTS OFF\")\n"
+    "  cme_find_package(alef COMPONENTS grapheme line bidi REQUIRED)\n"
+    "else()\n"
+    "  find_dependency(alef)\n"
+    "endif()\n")
+  if(skiff_harfbuzz_target STREQUAL "PkgConfig::skiff_harfbuzz")
+    string(APPEND skiff_config
+      "if(NOT TARGET PkgConfig::skiff_harfbuzz)\n"
+      "  find_dependency(PkgConfig)\n"
+      "  pkg_check_modules(skiff_harfbuzz REQUIRED IMPORTED_TARGET GLOBAL harfbuzz)\n"
+      "endif()\n")
+  else()
+    string(APPEND skiff_config
+      "if(NOT TARGET harfbuzz::harfbuzz)\n"
+      "  if(COMMAND cme_find_package)\n"
+      "    cme_find_package(harfbuzz REQUIRED)\n"
+      "  else()\n"
+      "    find_dependency(harfbuzz)\n"
+      "  endif()\n"
+      "endif()\n")
+  endif()
   endif()
   # What its module interfaces import and this build made in-tree, found
   # again: splice, and -- built on C++23, its aggregates walked by
@@ -655,11 +703,18 @@ if(SKIFF_INSTALL)
       "set_property(TARGET skiff::skiff APPEND PROPERTY\n"
       "             INTERFACE_COMPILE_DEFINITIONS ${skiff_skia_defines})\n")
   endif()
+  # Skia's package's target where it was found so, as the module
+  # interfaces' too; pkg-config's paths and libraries else.
   string(APPEND skiff_config
-    "set_property(TARGET skiff::skiff APPEND PROPERTY\n"
-    "             INTERFACE_INCLUDE_DIRECTORIES \${SKIA_INCLUDE_DIRS})\n"
-    "set_property(TARGET skiff::skiff APPEND PROPERTY\n"
-    "             INTERFACE_LINK_LIBRARIES \${SKIA_LDFLAGS} \${SKIA_LIBRARIES})\n")
+    "if(TARGET Skia::skia)\n"
+    "  set_property(TARGET skiff::skiff APPEND PROPERTY INTERFACE_LINK_LIBRARIES Skia::skia)\n"
+    "  set_property(TARGET skiff::skiff APPEND PROPERTY IMPORTED_CXX_MODULES_LINK_LIBRARIES Skia::skia)\n"
+    "else()\n"
+    "  set_property(TARGET skiff::skiff APPEND PROPERTY\n"
+    "               INTERFACE_INCLUDE_DIRECTORIES \${SKIA_INCLUDE_DIRS})\n"
+    "  set_property(TARGET skiff::skiff APPEND PROPERTY\n"
+    "               INTERFACE_LINK_LIBRARIES \${SKIA_LDFLAGS} \${SKIA_LIBRARIES})\n"
+    "endif()\n")
   # Twice each: the installed interfaces are compiled by the consumer as a
   # target of their own, and that target takes what it imports from
   # IMPORTED_CXX_MODULES_LINK_LIBRARIES, not from the link interface. Named
