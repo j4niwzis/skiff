@@ -234,3 +234,28 @@ TEST(ScrollLayers, ItsBackgroundReadWhereAThemeKeepsIt) {
   EXPECT_TRUE(is(shown(99), theme)) << std::hex << shown(99);
   EXPECT_EQ(planes.made.size(), 1u);
 }
+
+// What it holds laid out again -- a message come at the end of a chat --
+// with nothing in view repainted: the ring drawn anew, all of it, at the
+// next draw. Kept as it was, the rows below the view that the ring held
+// already were taken as drawn, and the glide down showed them blank.
+TEST(ScrollLayers, TheRingDrawnAnewWhenWhatItHoldsIsLaidOutAgain) {
+  Planes planes;
+  scene::layerHost() = &planes;
+  scene::Scene tree(layered_view());
+  Window window(tree);
+  auto &view = tree.root();
+  view.setUsesLayer(true, skia::colorSetARGB(255, 32, 32, 40));
+  for (int i = 0; i < 3; ++i)
+    (void)window.frame();
+  ASSERT_EQ(planes.made.size(), 1u);
+  Plane &plane = *planes.made.front();
+  const int ring = plane.height / 2;
+  const long before = plane.drawnRows;
+  scene::eachChild(view, [](auto &child) { scene::stateOf(child).apply({.fillX = true, .height = 1050.0f}); });
+  view.invalidateLayout();
+  (void)window.frame();
+  (void)glide(window, view);
+  // the whole ring, twice over, beside what the glide brought into view
+  EXPECT_GE(plane.drawnRows - before, 2L * ring);
+}
