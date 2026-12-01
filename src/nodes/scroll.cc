@@ -414,9 +414,15 @@ public:
     if (fListWaits)
       scene::work::moving().push_back(fState.fId);  // the frame that lays them out, asked for
     // Anything in it laid out again, or the view another size: what was
-    // drawn ahead no longer shows what is there.
+    // drawn ahead no longer shows what is there -- and nor does what the
+    // plane's ring holds out of view. Kept, a message come at the end of a
+    // chat was laid out below the view into rows the ring held already, as
+    // they were (empty), and the glide down to it, drawing only what the ring
+    // did not hold, showed its place blank until the chat was opened again
+    // (a tester's, on DE2).
     if (scene::walkCounts().laidOut != laidBefore || box != boxBefore) {
       this->dropAhead();
+      fRingStale = true;
     }
     const skia::SkRect content = scene::childBounds(*this);
     fExtent = std::max(0.0f, content.height() - box.height());
