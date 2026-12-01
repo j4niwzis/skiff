@@ -1142,12 +1142,18 @@ public:
     ++fShownAnew;
     scene::work::mark(this->fState.fId);
   }
-  // Another list shown in it: what it aimed at in the last let go.
+  // Another list shown in it: what it aimed at in the last let go -- and
+  // what it had still to say of the last. Said one a frame, an answer of the
+  // list left (what it saw, an edge reached) came after the next was shown,
+  // taken for the next's: a chat chosen on a slow board was marked read up
+  // to a message of the chat left, and the older history of that one asked
+  // for in this one.
   void forgetAim() {
     fAim.reset();
     fAimedAt.reset();
     fSaid.reset();
     fSeenAt.reset();
+    fDue.clear();
   }
   [[nodiscard]] bool settling() const { return fAim.has_value() || !fDue.empty() || nodes::ScrollContainer<Rows>::settling(); }
   void update(double nowMs) {
