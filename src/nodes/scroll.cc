@@ -1040,7 +1040,7 @@ public:
       reply.suppressHover();
     }
     if (fScroll.dragging()) {
-      fScroll.release();
+      fScroll.release(fNowMs);
       this->invalidateLayout();
       reply.releasePointer();
       reply.handle();
