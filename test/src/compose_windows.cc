@@ -475,3 +475,73 @@ TEST(Compose, AWindowGlidingToARowAsRowsGrowGoesOneWay) {
 }
 
 }  // namespace
+
+// A board drawing a frame every two seconds: a row aimed at that never
+// comes is let go after its ten seconds by the clock -- said aimed, so that
+// what waits on it lets go -- not after six hundred frames (twenty minutes
+// there, the list doing nothing else meanwhile).
+TEST(Compose, AnAimThatNeverComesIsLetGoByTheClockNotByFrames) {
+  using namespace window_edge;
+  FeedWindow window(MakeFeedRow{});
+  window.apply({.fill = true});
+  scene::Scene tree(c::column(c::vbox(0.0f, {.fill = true}), bind::Bound<FeedTold, FeedWindow>(std::move(window))));
+  FeedModel m{FeedRoot{.told = {FeedTold{.of = 1}}, .feed = {Feed{}}}};
+  bind::Binding<FeedModel> binding;
+  binding.refresh(tree.root(), m);
+  scene::hostWork().pressed.clear();
+  Heard heard;
+  const auto frame = [&](double at) {
+    tree.layoutIfNeeded(skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 400.0f));
+    tree.update(at);
+    for (const auto &way : std::exchange(scene::hostWork().pressed, {}))
+      (void)bind::press(tree.root(), m, way, &heard);
+    binding.refresh(tree.root(), m);
+  };
+  for (double at = 0.0; at < 600.0; at += 16.0)
+    frame(at);
+  (void)m.apply(model::edit(model::placeOf<FeedTold, FeedRoot>(),
+                            model::setTo(FeedTold{.of = 1, .aim = {.key = std::string("never"), .number = 1}})));
+  binding.refresh(tree.root(), m);
+  // Twelve frames, two seconds apart: twenty-four seconds, twelve frames.
+  for (int i = 1; i <= 12; ++i)
+    frame(600.0 + 2000.0 * i);
+  EXPECT_EQ(heard.aimed, 1);
+}
+
+// What the list had still to say of the list it showed -- its aim reached,
+// said one answer a frame -- let go when it is told another: on a slow board
+// it came after the next was shown, and was taken for the next's.
+TEST(Compose, AnswersOfTheListLeftAreNotSaidOfTheNext) {
+  using namespace window_edge;
+  FeedWindow window(MakeFeedRow{});
+  window.apply({.fill = true});
+  scene::Scene tree(c::column(c::vbox(0.0f, {.fill = true}), bind::Bound<FeedTold, FeedWindow>(std::move(window))));
+  FeedModel m{FeedRoot{.told = {FeedTold{.of = 1}}, .feed = {Feed{}}}};
+  bind::Binding<FeedModel> binding;
+  binding.refresh(tree.root(), m);
+  scene::hostWork().pressed.clear();
+  Heard heard;
+  const auto frame = [&](double at, bool deliver) {
+    tree.layoutIfNeeded(skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 400.0f));
+    tree.update(at);
+    if (deliver)
+      for (const auto &way : std::exchange(scene::hostWork().pressed, {}))
+        (void)bind::press(tree.root(), m, way, &heard);
+    binding.refresh(tree.root(), m);
+  };
+  for (double at = 0.0; at < 600.0; at += 16.0)
+    frame(at, true);
+  // Aimed at a row, and the program slow to take what the list says: its
+  // answers wait.
+  (void)m.apply(model::edit(model::placeOf<FeedTold, FeedRoot>(),
+                            model::setTo(FeedTold{.of = 1, .aim = {.key = std::string("m5"), .number = 1}})));
+  binding.refresh(tree.root(), m);
+  for (double at = 600.0; at < 1600.0; at += 16.0)
+    frame(at, false);
+  // Another list shown before they were taken.
+  (void)m.apply(model::edit(model::placeOf<FeedTold, FeedRoot>(), model::setTo(FeedTold{.of = 2})));
+  binding.refresh(tree.root(), m);
+  for (double at = 1600.0; at < 3000.0; at += 16.0)
+    frame(at, true);
+  EXPECT_EQ(heard.aimed, 0);
+}
