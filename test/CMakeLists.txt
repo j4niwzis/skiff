@@ -86,6 +86,13 @@ target_link_libraries(skiffClickTests PRIVATE gtest gtest_main skiff::skiff)
 set_target_properties(skiffClickTests PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
 add_test(NAME skiffClickTests COMMAND skiffClickTests)
 
+# A scroll view drawn into a plane of the host's (scene::layerHost), and
+# into the window without one: on its own, quick to build and run.
+add_executable(skiffScrollLayers ${CMAKE_CURRENT_SOURCE_DIR}/src/scroll_layers.cc)
+target_link_libraries(skiffScrollLayers PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffScrollLayers PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffScrollLayers COMMAND skiffScrollLayers)
+
 # A virtual Sections wheeled down, and mux's emoji card -- in a menu, popped
 # at the press, laid out provisionally -- wheeled and dragged: each on its
 # own, quick to build and run.

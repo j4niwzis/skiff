@@ -130,8 +130,8 @@ jobs:
             -DSKIFF_SKIA=OFF -DSKIFF_WEB=OFF
           # Every unit tried, not the first that fails: what a compiler refuses,
           # all of it, in one run.
-          cmake --build build --target skiffTests skiffClickTests -- -k 0
-          ctest --test-dir build -R "skiffTests|skiffClickTests" --output-on-failure
+          cmake --build build --target skiffTests skiffClickTests skiffScrollLayers -- -k 0
+          ctest --test-dir build -R "skiffTests|skiffClickTests|skiffScrollLayers" --output-on-failure
 
   scene:
     runs-on: ubuntu-26.04

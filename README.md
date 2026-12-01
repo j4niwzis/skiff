@@ -182,6 +182,21 @@ everything every frame leans on a GPU to afford it. This one redraws the part
 that moved -- on the CPU, where that is all there is, and on the GPU, where
 it is less work for it.
 
+### Planes
+
+A host that has planes to give -- layers its display engine composes,
+moves and scrolls itself, as the Allwinner H3's DE2 under the system on
+seL4 -- hands them to the scene (`scene::layerHost()`), and a scroll view
+asks for one (`setUsesLayer(true, background)`). Its contents are drawn
+into a ring of their own rows, held twice over so that any view of them is
+one stretch of the plane, and a scroll moves where the plane shows from:
+only the rows coming into view are drawn, into the plane, and of the
+window only the bar is repainted. The plane goes under the window, which
+leaves the view clear: what is drawn over the view -- a menu, its bar -- is
+drawn into the window over it as ever. With no host, or no plane left, the
+view draws into the window. `include/skiff/sel4wm_layers.h` gives a
+window's layers on the system on seL4 (`SDL_sel4wm.h`) as planes.
+
 ## Building and testing
 
 `skiff` is the library project, `test` is a standalone test consumer, and
