@@ -1130,7 +1130,7 @@ public:
       fAimTop = shown.aim_top;
       fAimLine = shown.aim_line;
       fAimedAt.reset();
-      fAimFrames = 0;
+      fAimSince.reset();
       scene::work::mark(this->fState.fId);
     }
     // Another window: the edges may be asked about again. And what it shows
@@ -1156,7 +1156,7 @@ public:
     if (!fDue.empty())
       scene::pressLater(this->fState);
     if (fAim) {
-      this->aimed();
+      this->aimed(nowMs);
       return;
     }
     this->seen();
@@ -1198,7 +1198,16 @@ private:
   // The row aimed at: in view once it is laid out; a page at a time toward
   // it while it is made but not laid out; kept waiting while nothing is laid
   // out yet, or it is not made yet (its window coming).
-  void aimed() {
+  // How long it has been aimed at: by the clock, not by frames. Counted in
+  // frames, its patience was ten and three seconds at sixty a second -- and
+  // minutes on a board that draws two, the list standing still all that
+  // while, doing nothing else (a tester's freeze, on a slow board).
+  [[nodiscard]] double aimedFor(double nowMs) {
+    if (!fAimSince)
+      fAimSince = nowMs;
+    return nowMs - *fAimSince;
+  }
+  void aimed(double nowMs) {
     auto &all = rows().fRows;
     const auto found = std::ranges::find(all, *fAim, &Rows::Kept::fKey);
     if (found == all.end()) {
@@ -1210,7 +1219,7 @@ private:
       // timeline frozen, not scrolling on).
       if (fAimedAt) {
         fAim.reset();
-      } else if (++fAimFrames > 600) {
+      } else if (this->aimedFor(nowMs) > 10000.0) {
         this->letGoOfAim();
       }
       return;
@@ -1241,7 +1250,7 @@ private:
           this->scrollTo(to);
         fAimedAt = to;
         this->say(Aimed{*fAim});
-      } else if (++fAimFrames > 180) {
+      } else if (this->aimedFor(nowMs) > 3000.0) {
         // Three seconds of frames since it was first aimed at: let go,
         // whether or not the view ever came to rest -- counted only while
         // it was still, a row above that never settled had it aimed at
@@ -1263,7 +1272,7 @@ private:
     // Paged toward for three seconds of frames at most: a row that is
     // never laid out (hidden) had the view paged back and forth past it
     // for ever.
-    if (++fAimFrames > 180) {
+    if (this->aimedFor(nowMs) > 3000.0) {
       this->letGoOfAim();
       return;
     }
@@ -1323,7 +1332,7 @@ private:
   std::uint64_t fAimNumber = 0;
   std::optional<float> fAimTop, fAimedAt;
   std::optional<std::string> fAimLine;
-  int fAimFrames = 0;
+  std::optional<double> fAimSince;
   [[no_unique_address]] Locate fLocate{};
   std::optional<std::pair<Key, Key>> fWindow, fAsked;
   // How many times what it shows was read, and the read last asked about.
