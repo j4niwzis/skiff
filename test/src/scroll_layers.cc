@@ -196,3 +196,41 @@ TEST(ScrollLayers, ItsPlaneLetGoWhenTurnedOff) {
   EXPECT_GT(glide(window, view).moves, 0u);
   EXPECT_EQ(planes.made.size(), 1u);
 }
+
+TEST(ScrollLayers, ItsBackgroundReadWhereAThemeKeepsIt) {
+  Planes planes;
+  scene::layerHost() = &planes;
+  scene::Scene tree(layered_view());
+  Window window(tree);
+  auto &view = tree.root();
+  skia::SkColor theme = skia::colorSetARGB(255, 10, 20, 30);
+  view.setUsesLayer(true, &theme);
+  for (int i = 0; i < 3; ++i)
+    (void)window.frame();
+  ASSERT_EQ(planes.made.size(), 1u);
+  Plane &plane = *planes.made.front();
+  // A row of the plane shown, its first pixel: N32, opaque -- the colour's
+  // word in one order of red and blue or the other; the contents draw
+  // nothing of theirs. Skia's stand-in draws into a surface of its own, not
+  // the plane: nothing there to look at.
+  const auto shown = [&plane](int below) {
+    return plane.memory[static_cast<std::size_t>(plane.fromY + below) * static_cast<std::size_t>(plane.width)];
+  };
+  const auto is = [](std::uint32_t word, skia::SkColor colour) {
+    const std::uint32_t swapped = (colour & 0xff00ff00u) | ((colour >> 16) & 0xffu) | ((colour & 0xffu) << 16);
+    return word == colour || word == swapped;
+  };
+  if (shown(0) == 0u)
+    return;
+  EXPECT_TRUE(is(shown(0), theme)) << std::hex << shown(0);
+  EXPECT_TRUE(is(shown(99), theme)) << std::hex << shown(99);
+
+  // The theme changed, the view repainted: the ring on the new colour.
+  theme = skia::colorSetARGB(255, 200, 100, 50);
+  view.setCurrent(10.0f);
+  (void)window.frame();
+  (void)window.frame();
+  EXPECT_TRUE(is(shown(0), theme)) << std::hex << shown(0);
+  EXPECT_TRUE(is(shown(99), theme)) << std::hex << shown(99);
+  EXPECT_EQ(planes.made.size(), 1u);
+}

@@ -93,12 +93,20 @@ public:
   void setUsesLayer(bool uses, skia::SkColor background = skia::colorSetARGB(255, 0, 0, 0)) {
     fUsesLayer = uses;
     fLayerBackground = background;
+    fLayerBackgroundFrom = nullptr;
     fRingStale = true;
     if (!uses) {
       this->hideLayer();
       fLayer = nullptr;
     }
     fState.markDamaged();
+  }
+  // The same, its background read where `background` points as it is drawn
+  // -- a theme's colour, which changes as the program's theme does: the ring
+  // drawn again on the new one. It outlives the view.
+  void setUsesLayer(bool uses, const skia::SkColor *background) {
+    this->setUsesLayer(uses, background != nullptr ? *background : skia::colorSetARGB(255, 0, 0, 0));
+    fLayerBackgroundFrom = background;
   }
   // Whether what is in view is held there as what is above it changes -- a
   // history paging in above, a row above growing -- the view following the
@@ -734,6 +742,10 @@ public:
       this->hideLayer();
       return false;
     }
+    if (fLayerBackgroundFrom != nullptr && *fLayerBackgroundFrom != fLayerBackground) {
+      fLayerBackground = *fLayerBackgroundFrom;  // the theme changed: the ring on its colour
+      fRingStale = true;
+    }
     const skia::SkIRect place = matrix.mapRect(view).round();
     if (place.isEmpty()) {
       this->hideLayer();
@@ -1086,6 +1098,7 @@ private:
   long fHeldFrom = 0;
   long fHeldTo = 0;
   skia::SkColor fLayerBackground = skia::colorSetARGB(255, 0, 0, 0);
+  const skia::SkColor *fLayerBackgroundFrom = nullptr;  // where it is read, if it follows a theme
   bool fUsesLayer = false;
   bool fLayerActive = false;
   bool fRingStale = true;
