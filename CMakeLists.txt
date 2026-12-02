@@ -157,7 +157,7 @@ find_package(Skia REQUIRED
 # default: alef is C++26, so a build with this is too, and a program on C++23
 # keeps drawing text as before, one face's run at a time.
 # The one alef, here and in the installed copy's config.
-set(skiff_alef_tag a5c4e1849ac4bb2df7fda9aedc2a705a719794ea)
+set(skiff_alef_tag fffad9b65df34a79a38acea67555e6e6c5ce30a9)
 if(SKIFF_TEXT_SHAPING)
   cme_declare_port(NAME alef PROVIDES alef
     GITHUB_REPOSITORY j4niwzis/alef
@@ -293,7 +293,7 @@ if(DEFINED ALEF_CONSTEXPR_STEPS)
     "clang's -fconstexpr-steps for splice, as alef's")
 endif()
 # The one splice, here and in the installed copy's config.
-set(skiff_splice_tag 6a070665884b39cac2b209d7c14dd91b34d994c6)
+set(skiff_splice_tag 477464d7aa200fec2aebce5daed40a6dbcbb07b1)
 cme_declare_port(NAME splice PROVIDES splice
   GITHUB_REPOSITORY j4niwzis/splice
   GIT_TAG ${skiff_splice_tag}
