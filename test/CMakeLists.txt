@@ -93,6 +93,14 @@ target_link_libraries(skiffScrollLayers PRIVATE gtest gtest_main skiff::skiff)
 set_target_properties(skiffScrollLayers PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
 add_test(NAME skiffScrollLayers COMMAND skiffScrollLayers)
 
+# mux's Manage accounts page at its smallest, laid out portrait and
+# landscape, and drawn as partial redraw over two scanout buffers draws it:
+# on its own, quick to build and run.
+add_executable(skiffAccountsPage ${CMAKE_CURRENT_SOURCE_DIR}/src/accounts_page.cc)
+target_link_libraries(skiffAccountsPage PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffAccountsPage PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffAccountsPage COMMAND skiffAccountsPage)
+
 # A virtual Sections wheeled down, and mux's emoji card -- in a menu, popped
 # at the press, laid out provisionally -- wheeled and dragged: each on its
 # own, quick to build and run.
