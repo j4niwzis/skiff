@@ -83,6 +83,7 @@ inline LayerHost *&layerHost() {
   static LayerHost *host = nullptr;
   return host;
 }
+struct Painting;
 // Active plane scroll views whose offset or dirty rows changed this frame,
 // synced directly before presenting (or committed alone via commitLayers).
 struct PlaneSync {
