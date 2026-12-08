@@ -71,11 +71,28 @@ public:
   virtual ~LayerHost() = default;
   // A plane of `width` x `height` pixels, or none.
   [[nodiscard]] virtual std::shared_ptr<HostLayer> makeLayer(int width, int height) = 0;
+  // Whether this host can commit plane updates on its own without redrawing
+  // or swapping the window surface (e.g. SEL4WM_Commit).
+  [[nodiscard]] virtual bool canCommitLayers() const { return false; }
+  // Commit pending plane changes directly without swapping the window;
+  // returns true if committed.
+  virtual bool commitLayers() { return false; }
 };
 // This program's host's planes: none, by default.
 inline LayerHost *&layerHost() {
   static LayerHost *host = nullptr;
   return host;
+}
+// Active plane scroll views whose offset or dirty rows changed this frame,
+// synced directly before presenting (or committed alone via commitLayers).
+struct PlaneSync {
+  NodeId node = 0;
+  void *target = nullptr;
+  bool (*sync)(void *target, Painting &painting, float scale) = nullptr;
+};
+inline std::vector<PlaneSync> &planeSyncs() {
+  static std::vector<PlaneSync> kept;
+  return kept;
 }
 // Each node's own damage in this frame, as the damage walk finds it: the
 // frame is repainted as a few rects, not their union -- a strip coming into
@@ -5973,6 +5990,7 @@ public:
     if (viewport.isEmpty())
       return false;
     scrollMoves().clear();
+    planeSyncs().clear();
     this->beginWalks();
     // The keys, where a node asked for them as it read the model.
     if (const NodeId wanted = std::exchange(work::focusWanted(), 0); wanted != 0)

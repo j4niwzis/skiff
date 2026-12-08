@@ -228,6 +228,17 @@ public:
     // rows come into view drawn into it as it is drawn -- and of the window,
     // clear over the view, only the bar repainted, which moved.
     if (fLayerActive) {
+      scene::LayerHost *const host = scene::layerHost();
+      if (host != nullptr && host->canCommitLayers() && !fBarDragging) {
+        this->queuePlaneSync();
+        if (!fBarHiddenForPlane) {
+          fBarHiddenForPlane = true;
+          const skia::SkRect bar = skia::SkRect::MakeLTRB(view.fRight - kBarReach, view.fTop, view.fRight, view.fBottom);
+          fState.fMovedDamage = scene::joined(fState.fMovedDamage, bar);
+          scene::work::mark(fState.fId);
+        }
+        return;
+      }
       const skia::SkRect bar = skia::SkRect::MakeLTRB(view.fRight - kBarReach, view.fTop, view.fRight, view.fBottom);
       fState.fMovedDamage = scene::joined(fState.fMovedDamage, bar);
       scene::work::mark(fState.fId);
@@ -407,25 +418,57 @@ public:
     fLastBox = box;
     fLastOffset = offset;
     const std::uint64_t laidBefore = scene::walkCounts().laidOut;
+    const float extentBefore = fExtent;
     scene::eachChild(*this, [&](auto &child) {
       scene::layout(child, box);
       fListWaits = fListWaits || scene::stateOf(child).fChildrenWaiting;
     });
     if (fListWaits)
       scene::work::moving().push_back(fState.fId);  // the frame that lays them out, asked for
-    // Anything in it laid out again, or the view another size: what was
-    // drawn ahead no longer shows what is there -- and nor does what the
-    // plane's ring holds out of view. Kept, a message come at the end of a
-    // chat was laid out below the view into rows the ring held already, as
-    // they were (empty), and the glide down to it, drawing only what the ring
-    // did not hold, showed its place blank until the chat was opened again
-    // (a tester's, on DE2).
-    if (scene::walkCounts().laidOut != laidBefore || box != boxBefore) {
-      this->dropAhead();
-      fRingStale = true;
-    }
     const skia::SkRect content = scene::childBounds(*this);
     fExtent = std::max(0.0f, content.height() - box.height());
+    // Anything in it laid out again, or the view another size: what was
+    // drawn ahead no longer shows what is there. For the plane's ring, mark
+    // the whole ring stale when the box or extent changed (e.g. a message
+    // arriving below the view); when only specific items laid out without
+    // changing extent, only dirty rows overlapping the held ring range so an
+    // off-screen relayout does not force a full-ring redraw every frame.
+    if (box != boxBefore || fExtent != extentBefore) {
+      this->dropAhead();
+      fRingStale = true;
+    } else if (scene::walkCounts().laidOut != laidBefore) {
+      this->dropAhead();
+      if (fLayerActive && fLayerScale > 0.0f && fHeldTo > fHeldFrom) {
+        const std::uint64_t pass = scene::work::layoutPass();
+        bool sawItem = false;
+        this->eachItem([&](const scene::State &item) {
+          sawItem = true;
+          if (item.fLaidPass != pass)
+            return;
+          const long y0 = static_cast<long>(std::floor((item.fBounds.fTop - box.fTop) * fLayerScale)) - 2;
+          const long y1 = static_cast<long>(std::ceil((item.fBounds.fBottom - box.fTop) * fLayerScale)) + 2;
+          if (y1 > fHeldFrom && y0 < fHeldTo) {
+            if (!fHasRingDirty) {
+              fRingDirtyFrom = y0;
+              fRingDirtyTo = y1;
+              fHasRingDirty = true;
+            } else {
+              fRingDirtyFrom = std::min(fRingDirtyFrom, y0);
+              fRingDirtyTo = std::max(fRingDirtyTo, y1);
+            }
+          }
+        });
+        if (!sawItem)
+          fRingStale = true;
+      } else {
+        fRingStale = true;
+      }
+    }
+    if (fLayerActive && (fRingStale || fHasRingDirty) && scene::work::provisionalDepth() == 0) {
+      scene::LayerHost *const host = scene::layerHost();
+      if (host != nullptr && host->canCommitLayers())
+        this->queuePlaneSync();
+    }
     fScroll.setBounds(0.0f, fExtent);
     if (fJumpTo) {
       const float to = std::clamp(*fJumpTo, 0.0f, fExtent);
@@ -578,11 +621,21 @@ public:
         this->scrolled();
       }
     }
+    if (fBarHiddenForPlane && this->atRest() && !fBarDragging) {
+      fBarHiddenForPlane = false;
+      if (fState.fHovered) {
+        const skia::SkRect &view = fState.fBounds;
+        const skia::SkRect bar = skia::SkRect::MakeLTRB(view.fRight - kBarReach, view.fTop, view.fRight, view.fBottom);
+        fState.fMovedDamage = skiff::scene::joined(fState.fMovedDamage, bar);
+        skiff::scene::work::mark(fState.fId);
+      }
+    }
   }
   [[nodiscard]] bool settling() const { return fScroll.moving() || this->listWaits(); }
   // Ticked while it moves, or a finger holds it: at rest, nothing to step.
   [[nodiscard]] bool wantsTick() const {
-    return fScroll.moving() || fScroll.dragging() || fEdgeSpeed != 0.0f || fAheadDue || this->listWaits();
+    return fScroll.moving() || fScroll.dragging() || fEdgeSpeed != 0.0f || fAheadDue || this->listWaits() ||
+           fBarHiddenForPlane;
   }
   // Whether its list has rows it only moved, to be laid out at its width.
   [[nodiscard]] bool listWaits() const { return fListWaits; }
@@ -597,7 +650,7 @@ public:
   void draw(skiff::scene::Painting &painting, skia::SkCanvas *canvas, float alpha) {
     if (!this->drawIntoLayer(painting, canvas, alpha))
       this->drawContents(painting, canvas, alpha);
-    if (fExtent <= 0.0f || !(fState.fHovered || fScroll.moving() || fScroll.dragging() || fBarDragging)) {
+    if (fBarHiddenForPlane || fExtent <= 0.0f || !(fState.fHovered || fScroll.moving() || fScroll.dragging() || fBarDragging)) {
       return;
     }
     const skia::SkRect &box = fState.fBounds;
@@ -737,14 +790,31 @@ public:
   // c modulo the ring's length -- and again a ring further on, so that any
   // ring's length of rows in a row, wherever they begin, is one stretch of
   // the plane: shown from there, nothing ever moved within it.
-  bool drawIntoLayer(skiff::scene::Painting &painting, skia::SkCanvas *canvas, float alpha) {
+  void queuePlaneSync() {
+    auto &syncs = skiff::scene::planeSyncs();
+    for (const auto &one : syncs) {
+      if (one.node == fState.fId)
+        return;
+    }
+    syncs.push_back({fState.fId, this, [](void *target, skiff::scene::Painting &painting, float scale) -> bool {
+                       return static_cast<ScrollContainer *>(target)->syncLayerDirect(painting, scale);
+                     }});
+  }
+  bool syncLayerDirect(skiff::scene::Painting &painting, float scale) {
+    if (!fLayerActive || !fLayer || !fUsesLayer || skiff::scene::layerHost() == nullptr)
+      return false;
+    if (fLastMatrix.getScaleY() != scale || fState.fBounds.isEmpty())
+      return false;
+    return this->updateLayerPixels(painting, fLastMatrix, false, skia::SkIRect::MakeEmpty());
+  }
+  bool updateLayerPixels(skiff::scene::Painting &painting, const skia::SkMatrix &matrix, bool repainted,
+                         const skia::SkIRect &clip) {
     namespace scene = skiff::scene;
     scene::LayerHost *const host = scene::layerHost();
     const skia::SkRect view = fState.fBounds;
-    const skia::SkMatrix matrix = canvas->getTotalMatrix();
     const bool plain = !matrix.hasPerspective() && matrix.getSkewX() == 0.0f && matrix.getSkewY() == 0.0f &&
                        matrix.getScaleX() > 0.0f && matrix.getScaleY() > 0.0f;
-    if (!fUsesLayer || host == nullptr || !plain || alpha < 0.999f || view.isEmpty()) {
+    if (!fUsesLayer || host == nullptr || !plain || view.isEmpty()) {
       this->hideLayer();
       return false;
     }
@@ -774,10 +844,7 @@ public:
     }
     std::size_t rowBytes = 0;
     void *const pixels = fLayer->pixels(rowBytes);
-    skia::Sp<skia::SkSurface> surface =
-        pixels != nullptr ? skia::WrapPixels(skia::SkImageInfo::MakeN32Premul(width, 2 * ring), pixels, rowBytes)
-                          : nullptr;
-    if (!surface) {
+    if (pixels == nullptr || rowBytes < static_cast<std::size_t>(width) * 4u) {
       this->hideLayer();
       return false;
     }
@@ -786,21 +853,19 @@ public:
     const long from = top - (ring - height) / 2;
     const long to = from + ring;
     std::vector<std::pair<long, long>> rows;
-    // What is repainted in view -- the canvas cut to it -- drawn again; not
-    // where only the bar is (drawn over the plane, in the window).
-    skia::SkIRect clip = canvas->getDeviceClipBounds();
-    const int barLeft = place.fRight - static_cast<int>(std::ceil(kBarReach * matrix.getScaleX()));
-    const bool repainted = clip.intersect(place) && clip.fLeft < barLeft;
     if (repainted) {
       rows.emplace_back(top + (clip.fTop - place.fTop), top + (clip.fBottom - place.fTop));
     }
-    // Something in it repainted in place, or laid out again: what is held
-    // out of view, drawn as it was (a picture come since, rows grown below),
-    // drawn again with what comes into view.
     const bool below = std::exchange(fState.fBelowRedrawn, false);
+    const bool hadDirty = std::exchange(fHasRingDirty, false);
+    const long dirtyFrom = fRingDirtyFrom;
+    const long dirtyTo = fRingDirtyTo;
     if (std::exchange(fRingStale, false) || fHeldTo <= from || fHeldFrom >= to) {
       rows.emplace_back(from, to);
     } else {
+      if (hadDirty && dirtyTo > from && dirtyFrom < to) {
+        rows.emplace_back(std::max(from, dirtyFrom), std::min(to, dirtyTo));
+      }
       if (below || repainted) {
         fHeldFrom = std::max(fHeldFrom, top);
         fHeldTo = std::min(fHeldTo, top + height);
@@ -811,28 +876,41 @@ public:
         rows.emplace_back(fHeldTo, to);
     }
     std::ranges::sort(rows);
-    skia::SkCanvas *const into = surface->getCanvas();
     auto *const base = static_cast<std::uint8_t *>(pixels);
+    const std::size_t scratchRowBytes = static_cast<std::size_t>(width) * 4u;
+    constexpr long kMaxChunk = 256;
     long done = from;  // drawn up to, of the rows in order
     for (auto [a, b] : rows) {
       a = std::max({a, done, from});
       b = std::min(b, to);
       for (long c = a; c < b;) {
         const long r = ((c % ring) + ring) % ring;
-        const long n = std::min<long>(b - c, ring - r);
+        const long n = std::min<long>({b - c, ring - r, kMaxChunk});
+        // Render into an offscreen scratch strip first, then copy finished
+        // scanlines into both ring halves so the display engine never scans
+        // out a wiped background or partially drawn bubbles.
+        const std::size_t need = static_cast<std::size_t>(n) * scratchRowBytes;
+        if (fRingScratch.size() < need)
+          fRingScratch.resize(need);
+        skia::Sp<skia::SkSurface> scratch = skia::WrapPixels(
+            skia::SkImageInfo::MakeN32Premul(width, static_cast<int>(n)), fRingScratch.data(), scratchRowBytes);
+        if (!scratch) {
+          this->hideLayer();
+          return false;
+        }
+        skia::SkCanvas *const into = scratch->getCanvas();
         into->save();
-        into->clipRect(skia::SkRect::MakeLTRB(0.0f, static_cast<float>(r), static_cast<float>(width),
-                                              static_cast<float>(r + n)));
+        into->clipRect(skia::SkRect::MakeWH(static_cast<float>(width), static_cast<float>(n)));
         into->drawColor(fLayerBackground, skia::SkBlendMode::kSrc);
-        // the device's row of content row c (where the window shows it) put
-        // at row r of the ring
-        into->translate(static_cast<float>(-place.fLeft), static_cast<float>(r - c + top - place.fTop));
+        // the device's row of content row c put at row 0 of the scratch strip
+        into->translate(static_cast<float>(-place.fLeft), static_cast<float>(-c + top - place.fTop));
         into->concat(matrix);
         scene::eachChild(*this, [&](auto &child) { scene::draw(child, painting, into, 1.0f); });
         into->restore();
         for (long k = 0; k < n; ++k) {
-          std::memcpy(base + static_cast<std::size_t>(r + ring + k) * rowBytes,
-                      base + static_cast<std::size_t>(r + k) * rowBytes, static_cast<std::size_t>(width) * 4u);
+          const std::uint8_t *const src = fRingScratch.data() + static_cast<std::size_t>(k) * scratchRowBytes;
+          std::memcpy(base + static_cast<std::size_t>(r + k) * rowBytes, src, scratchRowBytes);
+          std::memcpy(base + static_cast<std::size_t>(r + ring + k) * rowBytes, src, scratchRowBytes);
         }
         fLayer->drawn(skia::SkIRect::MakeLTRB(0, static_cast<int>(r), width, static_cast<int>(r + n)));
         fLayer->drawn(skia::SkIRect::MakeLTRB(0, static_cast<int>(r + ring), width, static_cast<int>(r + ring + n)));
@@ -842,8 +920,26 @@ public:
     }
     fHeldFrom = from;
     fHeldTo = to;
+    fLastMatrix = matrix;
     fLayer->show(place, 0, static_cast<int>(((top % ring) + ring) % ring));
     fLayerActive = true;
+    return true;
+  }
+  bool drawIntoLayer(skiff::scene::Painting &painting, skia::SkCanvas *canvas, float alpha) {
+    if (alpha < 0.999f) {
+      this->hideLayer();
+      return false;
+    }
+    const skia::SkRect view = fState.fBounds;
+    const skia::SkMatrix matrix = canvas->getTotalMatrix();
+    const skia::SkIRect place = matrix.mapRect(view).round();
+    // What is repainted in view -- the canvas cut to it -- drawn again; not
+    // where only the bar is (drawn over the plane, in the window).
+    skia::SkIRect clip = canvas->getDeviceClipBounds();
+    const int barLeft = place.fRight - static_cast<int>(std::ceil(kBarReach * matrix.getScaleX()));
+    const bool repainted = clip.intersect(place) && clip.fLeft < barLeft;
+    if (!this->updateLayerPixels(painting, matrix, repainted, clip))
+      return false;
     // The window over the view: clear, the plane seen through it.
     canvas->save();
     canvas->clipRect(view);
@@ -859,6 +955,8 @@ public:
       fRingStale = true;
     }
     fLayerActive = false;
+    fHasRingDirty = false;
+    fBarHiddenForPlane = false;
   }
   [[nodiscard]] bool atRest() const { return !fScroll.moving() && !fScroll.dragging() && fEdgeSpeed == 0.0f; }
 
@@ -940,6 +1038,7 @@ public:
       const float length = this->thumbLength();
       fBarGrab = press.y >= top && press.y <= top + length ? press.y - top : length * 0.5f;
       fBarDragging = true;
+      fBarHiddenForPlane = false;
       this->dragBarTo(press.y);
       reply.capturePointer();
       reply.suppressHover();
@@ -1108,6 +1207,12 @@ private:
   bool fUsesLayer = false;
   bool fLayerActive = false;
   bool fRingStale = true;
+  long fRingDirtyFrom = 0;
+  long fRingDirtyTo = 0;
+  bool fHasRingDirty = false;
+  bool fBarHiddenForPlane = false;
+  skia::SkMatrix fLastMatrix = skia::SkMatrix::I();
+  std::vector<std::uint8_t> fRingScratch;
   bool fDrawsAhead = false;  // off until it settles where nothing is to be drawn ahead
   // Waiting to draw ahead, until when; and the draw that does it asked for.
   bool fAheadDue = false;
