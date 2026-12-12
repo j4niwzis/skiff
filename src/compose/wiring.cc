@@ -732,8 +732,13 @@ template <class N> struct Fading : N {
       return;
     if (fUntil == 0.0)
       fUntil = nowMs + fHold;
-    if (nowMs >= fUntil && fFade.target() != 0.0f)
+    // Motion off, the fade out is done as it is asked for: shown so, not
+    // left at full for good (step() finds nothing moving).
+    if (nowMs >= fUntil && fFade.target() != 0.0f) {
       fFade.setTarget(0.0f);
+      if (!fFade.moving())
+        this->apply({.alpha = fFade.value()});
+    }
     if (fFade.step(nowMs))
       this->apply({.alpha = fFade.value()});
   }
@@ -947,7 +952,12 @@ template <class N, class Way = appear::below> struct Appearing : N {
       return;
     fIn.jump(0.0f);
     fIn.setTarget(1.0f);
-    this->apply(appearing_spec(Way{}, 0.0f, fFrom));
+    // Where the fade is now: at its start -- or, motion off, at its end
+    // already (a tween that does not move takes its target at once). Put at
+    // its start regardless, the row stood at alpha 0 for good: its fade done
+    // before it began, never ticked, never stepped -- a message come, its
+    // room made, nothing to be seen in it (a slow board's, motion off).
+    this->apply(appearing_spec(Way{}, fIn.value(), (1.0f - fIn.value()) * fFrom));
   }
   [[nodiscard]] bool settling() const { return fIn.moving() || N::settling(); }
   [[nodiscard]] bool wantsTick() const {

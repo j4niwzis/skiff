@@ -101,6 +101,25 @@ target_link_libraries(skiffAccountsPage PRIVATE gtest gtest_main skiff::skiff)
 set_target_properties(skiffAccountsPage PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
 add_test(NAME skiffAccountsPage COMMAND skiffAccountsPage)
 
+# A message come at the end of a chat as mux makes it -- rows kept by key,
+# recorded, coming in moving -- drawn in the room made for it.
+add_executable(skiffArrivingRow ${CMAKE_CURRENT_SOURCE_DIR}/src/arriving_row.cc)
+target_link_libraries(skiffArrivingRow PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffArrivingRow PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffArrivingRow COMMAND skiffArrivingRow)
+
+# Messages coming into a window of a list, as into mux timeline.
+add_executable(skiffArrivingWindow ${CMAKE_CURRENT_SOURCE_DIR}/src/arriving_window.cc)
+target_link_libraries(skiffArrivingWindow PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffArrivingWindow PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffArrivingWindow COMMAND skiffArrivingWindow)
+
+# A message come from the one who sent the last: its face hung under it.
+add_executable(skiffArrivingFaces ${CMAKE_CURRENT_SOURCE_DIR}/src/arriving_faces.cc)
+target_link_libraries(skiffArrivingFaces PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffArrivingFaces PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffArrivingFaces COMMAND skiffArrivingFaces)
+
 # A virtual Sections wheeled down, and mux's emoji card -- in a menu, popped
 # at the press, laid out provisionally -- wheeled and dragged: each on its
 # own, quick to build and run.
