@@ -154,35 +154,37 @@ void visitLocal(Op &op, N &node, const Here &here, const Frames &...frames) {
   visitBody(op, node, here, frames...);
 }
 
-template <class Op, class N, class Here, class... Frames>
-  // A rekeying binding can read one model around a scope of another.
-  // Decide who owns the scope from the scope itself, not its outer Bound.
-  requires(IsScoped<N> &&
-           (Op::template kOwns<std::remove_cvref_t<decltype(asScoped(std::declval<N &>()))>> ||
-            (kInLocal<std::remove_cvref_t<decltype(asScoped(std::declval<N &>()))>, Frames> || ...)) &&
-           kScopeLeads<std::remove_cvref_t<decltype(asScoped(std::declval<N &>()))>, Here>)
-void visitScoped(Op &op, N &node, const Here &here, const Frames &...frames) {
-  auto &scoped = asScoped(node);
-  using Within = decltype(scopeOfOf(scoped));
-  using Handlers = decltype(handlersOf(scoped));
-  const auto inner = std::apply(
-      [&](const auto &...keys) {
-        return model::borrowBelow<Within>(here, keys...);
-      },
-      scoped.fKeys);
-  if (!op.enter(scoped, inner))
-    return;
-  visitLocal(op, node, inner,
-             ScopeFrame<std::remove_cvref_t<decltype(inner)>, Handlers>{
-                 &inner, &scoped.fHandlers, &scoped.fReadsBeyond},
-             frames...);
-}
-template <class Op, class N, class Here, class... Frames>
-void visitScoped(Op &op, N &node, const Here &here, const Frames &...frames) {
-  if constexpr (IsScoped<N>)
-    visitLocal(op, node, here, ForeignFrame<decltype(scopeOfOf(asScoped(node)))>{}, frames...);
-  else
+template <class Op, class N, class Cur, class Here, class... Frames>
+void visitScopedFrom(Op &op, N &node, Cur &cur, const Here &here, const Frames &...frames) {
+  if constexpr (IsScoped<Cur>) {
+    auto &scoped = asScoped(cur);
+    using ScopedT = std::remove_cvref_t<decltype(scoped)>;
+    // A rekeying binding can read one model around a scope of another.
+    // Decide who owns the scope from the scope itself, not its outer Bound.
+    if constexpr ((Op::template kOwns<ScopedT> || (kInLocal<ScopedT, Frames> || ...)) &&
+                  kScopeLeads<ScopedT, Here>) {
+      using Handlers = decltype(handlersOf(scoped));
+      if constexpr (kScopeFromRoot<ScopedT, Here>)
+        markBeyond(frames...);
+      const auto inner = scopePlace(scoped, here);
+      if (!op.enter(scoped, inner))
+        return;
+      visitScopedFrom(op, node, scopedContentOf(scoped), inner,
+                      ScopeFrame<std::remove_cvref_t<decltype(inner)>, Handlers>{
+                          &inner, &scoped.fHandlers, &scoped.fReadsBeyond},
+                      frames...);
+    } else {
+      visitScopedFrom(op, node, scopedContentOf(scoped), here,
+                      ForeignFrame<decltype(scopeOfOf(scoped))>{}, frames...);
+    }
+  } else {
     visitLocal(op, node, here, frames...);
+  }
+}
+
+template <class Op, class N, class Here, class... Frames>
+void visitScoped(Op &op, N &node, const Here &here, const Frames &...frames) {
+  visitScopedFrom(op, node, node, here, frames...);
 }
 
 template <class Op, class N, class Here, class... Frames>

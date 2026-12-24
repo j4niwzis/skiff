@@ -544,6 +544,85 @@ TEST(Web, AModelIsThePartsItsTreesViewsSayTheyKeep) {
   EXPECT_EQ(std::get<0>(clicked.fParts).text(), "2");
 }
 
+// Nested state<A>(..., state<B>(..., state<C>(...))): their parts sit side by
+// side at the root, so each inner scope falls back to the root, keeps its
+// handlers on the route, and marks its enclosing scope as reading beyond.
+struct OuterPart {
+  int n = 0;
+};
+struct MiddlePart {
+  int n = 0;
+};
+struct InnerPart {
+  int n = 0;
+};
+struct BumpOuter {};
+struct BumpMiddle {};
+struct BumpInner {};
+template <class E> struct EmitButton : Node {
+  using Out = model::Types<E>;
+  [[nodiscard]] static constexpr std::string_view tag() { return "button"; }
+  void markup(Markup &to) { to.listen("click"); }
+  bool onDom(Part, std::string_view event, std::string_view) { return event == "click"; }
+  E onPress() { return {}; }
+};
+template <class P> struct PartText : Text {
+  PartText() : Text("0") {}
+  void read(const P &p) { setText(std::to_string(p.n)); }
+};
+auto nestedStatedPage() {
+  return state<OuterPart>(
+      handlers(handle<BumpOuter>([] {
+        return model::over<OuterPart>([](OuterPart p) {
+          ++p.n;
+          return p;
+        });
+      })),
+      state<MiddlePart>(
+          handlers(handle<BumpMiddle>([] {
+            return model::over<MiddlePart>([](MiddlePart p) {
+              ++p.n;
+              return p;
+            });
+          })),
+          state<InnerPart>(
+              handlers(handle<BumpInner>([] {
+                return model::over<InnerPart>([](InnerPart p) {
+                  ++p.n;
+                  return p;
+                });
+              })),
+              row(hbox(4.0f), bound<OuterPart>(PartText<OuterPart>()), bound<MiddlePart>(PartText<MiddlePart>()),
+                  bound<InnerPart>(PartText<InnerPart>()), EmitButton<BumpOuter>(), EmitButton<BumpMiddle>(),
+                  EmitButton<BumpInner>()))));
+}
+
+TEST(Web, NestedStatedScopesRouteEventsAndRefreshEachPart) {
+  using Tree = decltype(nestedStatedPage());
+  static_assert(std::same_as<bind::PartsOf<Tree>,
+                             model::Types<model::Tracked<OuterPart>, model::Tracked<MiddlePart>, model::Tracked<InnerPart>>>);
+  dom::reset();
+  bind::ModelOf<Tree> m;
+  Page page(nestedStatedPage(), m);
+  page.mount();
+  auto &parts = page.root().fParts;
+  auto &outerBtn = std::get<3>(parts);
+  auto &middleBtn = std::get<4>(parts);
+  auto &innerBtn = std::get<5>(parts);
+
+  fire(page, innerBtn.element(), "click", "");
+  EXPECT_EQ(m.look<InnerPart>()->n, 1);
+  EXPECT_EQ(std::get<2>(parts).text(), "1");
+
+  fire(page, middleBtn.element(), "click", "");
+  EXPECT_EQ(m.look<MiddlePart>()->n, 1);
+  EXPECT_EQ(std::get<1>(parts).text(), "1");
+
+  fire(page, outerBtn.element(), "click", "");
+  EXPECT_EQ(m.look<OuterPart>()->n, 1);
+  EXPECT_EQ(std::get<0>(parts).text(), "1");
+}
+
 } // namespace
 
 // A page written out as HTML from its tree alone -- no document made, not an

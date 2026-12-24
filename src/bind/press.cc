@@ -149,29 +149,34 @@ template <class Op, class N, class Here, class... Frames>
 void pressLocal(Op &op, N &node, const scene::Path &path, std::size_t at, const Here &here, const Frames &...frames) {
   pressBody(op, node, path, at, here, frames...);
 }
-template <class Op, class N, class Here, class... Frames>
-  requires(IsScoped<N> && (Op::template kOwns<N> || (kInLocal<N, Frames> || ...)) &&
-           kScopeLeads<std::remove_cvref_t<decltype(asScoped(std::declval<N &>()))>, Here>)
-void pressScoped(Op &op, N &node, const scene::Path &path, std::size_t at, const Here &here, const Frames &...frames) {
-  auto &scoped = asScoped(node);
-  using Within = decltype(scopeOfOf(scoped));
-  using Handlers = decltype(handlersOf(scoped));
-  const auto inner = std::apply([&](const auto &...keys) { return model::borrowBelow<Within>(here, keys...); }, scoped.fKeys);
-  pressLocal(op, node, path, at, inner, ScopeFrame<std::remove_cvref_t<decltype(inner)>, Handlers>{&inner, &scoped.fHandlers},
-             frames...);
+template <class Op, class N, class Cur, class Here, class... Frames>
+void pressScopedFrom(Op &op, N &node, Cur &cur, const scene::Path &path, std::size_t at, const Here &here,
+                     const Frames &...frames) {
+  if constexpr (IsScoped<Cur>) {
+    auto &scoped = asScoped(cur);
+    using ScopedT = std::remove_cvref_t<decltype(scoped)>;
+    if constexpr ((Op::template kOwns<ScopedT> || (kInLocal<ScopedT, Frames> || ...)) &&
+                  kScopeLeads<ScopedT, Here>) {
+      using Handlers = decltype(handlersOf(scoped));
+      const auto inner = scopePlace(scoped, here);
+      pressScopedFrom(op, node, scopedContentOf(scoped), path, at, inner,
+                      ScopeFrame<std::remove_cvref_t<decltype(inner)>, Handlers>{&inner, &scoped.fHandlers},
+                      frames...);
+    } else {
+      // A scope of another model's part, passed by: what is pressed under it is
+      // walked on, but an edit it answers with is that model's (Pressing::fForeign).
+      ++op.fForeign;
+      pressScopedFrom(op, node, scopedContentOf(scoped), path, at, here,
+                      ForeignFrame<decltype(scopeOfOf(scoped))>{}, frames...);
+      --op.fForeign;
+    }
+  } else {
+    pressLocal(op, node, path, at, here, frames...);
+  }
 }
-// A scope of another model's part, passed by: what is pressed under it is
-// walked on, but an edit it answers with is that model's (Pressing::fForeign).
-template <class Op, class N, class Here, class... Frames>
-  requires IsScoped<N>
-void pressScoped(Op &op, N &node, const scene::Path &path, std::size_t at, const Here &here, const Frames &...frames) {
-  ++op.fForeign;
-  pressLocal(op, node, path, at, here, ForeignFrame<decltype(scopeOfOf(asScoped(node)))>{}, frames...);
-  --op.fForeign;
-}
 template <class Op, class N, class Here, class... Frames>
 void pressScoped(Op &op, N &node, const scene::Path &path, std::size_t at, const Here &here, const Frames &...frames) {
-  pressLocal(op, node, path, at, here, frames...);
+  pressScopedFrom(op, node, node, path, at, here, frames...);
 }
 template <class Op, class N, class Here, class... Frames>
 void pressNode(Op &op, N &node, const scene::Path &path, std::size_t at, const Here &here, const Frames &...frames) {
@@ -383,6 +388,14 @@ template <class Place, class H> struct ScopePart {
   Place fPlace;
   const H *fHandlers;
 };
+template <class Head, class Tail> struct ScopeChain {
+  Head fHead;
+  Tail fTail;
+};
+template <class P, class H> const P &scopeInnerPlace(const ScopePart<P, H> &s) { return s.fPlace; }
+template <class Head, class Tail> const auto &scopeInnerPlace(const ScopeChain<Head, Tail> &c) {
+  return scopeInnerPlace(c.fTail);
+}
 // A Local: its state and handlers.
 template <class L> struct LocalPart {
   L *fLocal;
@@ -401,6 +414,10 @@ template <class M, class S> const auto &hereOf(const CarryRoot<M, S> &root) { re
 template <class O, class R, class Sc, class L> const auto &hereOf(const CarryStep<O, R, Sc, L> &step);
 template <class P, class H, class R, class O> const auto &placeOf(const ScopePart<P, H> &scope, const R &, const O &) {
   return scope.fPlace;
+}
+template <class Head, class Tail, class R, class O>
+const auto &placeOf(const ScopeChain<Head, Tail> &chain, const R &, const O &) {
+  return scopeInnerPlace(chain);
 }
 template <class P, class O> const auto &placeOf(NoPart, const RowPart<P> &row, const O &) { return row.fPlace; }
 template <class O> const auto &placeOf(NoPart, NoPart, const O &outer) { return hereOf(outer); }
@@ -432,16 +449,27 @@ auto rowPartOf(P &parent, N &row, const C &outer) {
 template <class P, class N, class C> NoPart rowPartOf(P &, N &, const C &) { return {}; }
 
 template <class N, class Here, class Root>
-  requires(IsScoped<N> && kOfModel<Root, N> && kScopeLeads<std::remove_cvref_t<decltype(asScoped(std::declval<N &>()))>, Here>)
-auto scopePartOf(N &node, const Here &here, std::type_identity<Root>) {
-  auto &scoped = asScoped(node);
-  using Within = decltype(scopeOfOf(scoped));
-  using Handlers = decltype(handlersOf(scoped));
-  using Inner = decltype(std::apply([&](const auto &...keys) { return model::borrowBelow<Within>(here, keys...); }, scoped.fKeys));
-  return ScopePart<Inner, Handlers>{
-      std::apply([&](const auto &...keys) { return model::borrowBelow<Within>(here, keys...); }, scoped.fKeys), &scoped.fHandlers};
+auto scopePartOf(N &node, const Here &here, std::type_identity<Root> root) {
+  if constexpr (IsScoped<N>) {
+    auto &scoped = asScoped(node);
+    using ScopedT = std::remove_cvref_t<decltype(scoped)>;
+    if constexpr (kOfModel<Root, ScopedT> && kScopeLeads<ScopedT, Here>) {
+      using Handlers = decltype(handlersOf(scoped));
+      auto inner = scopePlace(scoped, here);
+      using Inner = decltype(inner);
+      auto tail = scopePartOf(scopedContentOf(scoped), inner, root);
+      ScopePart<Inner, Handlers> head{std::move(inner), &scoped.fHandlers};
+      if constexpr (std::same_as<decltype(tail), NoPart>)
+        return head;
+      else
+        return ScopeChain<ScopePart<Inner, Handlers>, decltype(tail)>{std::move(head), std::move(tail)};
+    } else {
+      return scopePartOf(scopedContentOf(scoped), here, root);
+    }
+  } else {
+    return NoPart{};
+  }
 }
-template <class N, class Here, class Root> NoPart scopePartOf(N &, const Here &, std::type_identity<Root>) { return {}; }
 
 template <class N>
   requires IsLocal<N>
@@ -482,15 +510,23 @@ inline constexpr bool kBindsNothing = false;
 template <class C, class... Parts>
 inline constexpr bool kBindsNothing<CarryStep<C, Parts...>> = (std::same_as<Parts, NoPart> && ...);
 
-// The frames a step is, the innermost first, as the drain makes them: its
-// Local's, then its scope's.
-template <class G> void framesHere(NoPart, NoPart, G &&g) { g(); }
-template <class L, class G> void framesHere(const LocalPart<L> &local, NoPart, G &&g) { g(LocalFrame<L>{local.fLocal}); }
-template <class P, class H, class G> void framesHere(NoPart, const ScopePart<P, H> &scope, G &&g) {
+template <class G> void scopeFrames(NoPart, G &&g) { g(); }
+template <class P, class H, class G> void scopeFrames(const ScopePart<P, H> &scope, G &&g) {
   g(ScopeFrame<P, H>{&scope.fPlace, scope.fHandlers});
 }
-template <class L, class P, class H, class G> void framesHere(const LocalPart<L> &local, const ScopePart<P, H> &scope, G &&g) {
-  g(LocalFrame<L>{local.fLocal}, ScopeFrame<P, H>{&scope.fPlace, scope.fHandlers});
+template <class Head, class Tail, class G> void scopeFrames(const ScopeChain<Head, Tail> &chain, G &&g) {
+  scopeFrames(chain.fTail, [&](const auto &...inner) {
+    scopeFrames(chain.fHead, [&](const auto &...outer) { g(inner..., outer...); });
+  });
+}
+
+// The frames a step is, the innermost first, as the drain makes them: its
+// Local's, then its scope's.
+template <class Scope, class G> void framesHere(NoPart, const Scope &scope, G &&g) {
+  scopeFrames(scope, std::forward<G>(g));
+}
+template <class L, class Scope, class G> void framesHere(const LocalPart<L> &local, const Scope &scope, G &&g) {
+  scopeFrames(scope, [&](const auto &...sc) { g(LocalFrame<L>{local.fLocal}, sc...); });
 }
 template <class M, class S, class F> void framesOf(const CarryRoot<M, S> &, F &&f) { f(); }
 template <class O, class R, class Sc, class L, class F> void framesOf(const CarryStep<O, R, Sc, L> &step, F &&f) {

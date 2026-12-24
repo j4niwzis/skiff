@@ -464,12 +464,33 @@ template <class W, class H, class B, class... K>
 W scopeOfOf(const Scoped<W, H, B, K...> &);
 template <class W, class H, class B, class... K>
 H handlersOf(const Scoped<W, H, B, K...> &);
+// Whether a scope with no keys falls back from a narrowed place to the root:
+// its part is not below Here, sits once in Root, and the way from Root needs
+// no keys (nested state<A>(..., state<B>(...)) whose parts are siblings at
+// Root). Matches where<Want>'s root fallback and runtime's Refreshing::below.
+template <class S, class Here> inline constexpr bool kScopeFromRoot = false;
+template <class W, class H, class B, class Root, class P, class HK>
+inline constexpr bool kScopeFromRoot<Scoped<W, H, B>, model::Place<Root, P, HK>> =
+    model::kFound<W, model::TypeAt<Root, P>> == 0 && model::kFound<W, Root> == 1 &&
+    model::kLeadsBelow<W, model::Place<Root, model::Path<>>>;
+
 // Whether a scope is entered from a place: its keys lead from there to its
-// part. A model holding its part's type only some other way -- not by those
-// keys -- passes it by, for the model it is of.
+// part, or (with no keys) its part is found once from the root. A model
+// holding its part's type only some other way -- not by those keys -- passes
+// it by, for the model it is of.
 template <class S, class Here> inline constexpr bool kScopeLeads = false;
 template <class W, class H, class B, class... K, class Here>
-inline constexpr bool kScopeLeads<Scoped<W, H, B, K...>, Here> = model::kLeadsBelow<W, Here, K...>;
+inline constexpr bool kScopeLeads<Scoped<W, H, B, K...>, Here> =
+    model::kLeadsBelow<W, Here, K...> || kScopeFromRoot<Scoped<W, H, B, K...>, Here>;
+
+template <class W, class H, class B, class... K, class Here>
+auto scopePlace(const Scoped<W, H, B, K...> &scoped, const Here &here) {
+  if constexpr (kScopeFromRoot<Scoped<W, H, B, K...>, Here>) {
+    return model::placeOf<W, typename Here::RootType>();
+  } else {
+    return std::apply([&](const auto &...keys) { return model::borrowBelow<W>(here, keys...); }, scoped.fKeys);
+  }
+}
 template <class K, class T, class R, class C, class M>
 T elementOf(const Each<K, T, R, C, M> &);
 template <class K, class T, class R, class C, class M>
