@@ -715,6 +715,10 @@ struct Tick {
   float dtMs = 0.0f;
   friend constexpr bool operator==(const Tick &, const Tick &) = default;
 };
+struct Visibility {
+  bool visible = true;
+  friend constexpr bool operator==(const Visibility &, const Visibility &) = default;
+};
 } // namespace input_event
 
 using InputEvent = spl::variant<
@@ -724,7 +728,8 @@ using InputEvent = spl::variant<
     input_event::Key,
     input_event::Scroll,
     input_event::Resize,
-    input_event::Tick>;
+    input_event::Tick,
+    input_event::Visibility>;
 
 using ClientMsg = spl::variant<ClientHello, FramePatch, SurfaceCreate, SurfaceCommit, SurfaceDestroy>;
 using ServerMsg = spl::variant<ServerHello, InputEvent, SurfaceRelease>;

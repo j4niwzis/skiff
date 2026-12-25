@@ -550,7 +550,11 @@ public:
           releaseSurfaceBuffer(rel.surfaceId, rel.bufferIndex.value);
           return true;
         },
-        [&](const InputEvent &) -> bool {
+        [&](const InputEvent &ev) -> bool {
+          if (const auto *vis = spl::get_if<input_event::Visibility>(&ev)) {
+            fVisible = vis->visible;
+            return true;
+          }
           return false;
         },
     }, msg);
@@ -679,12 +683,17 @@ public:
                 binding.refresh(scene.root(), model);
                 return true;
               },
+              [&](const input_event::Visibility &v) -> bool {
+                fVisible = v.visible;
+                return v.visible;
+              },
           }, ev);
         },
     }, msg);
   }
 
   [[nodiscard]] bool accepted() const noexcept { return fAccepted; }
+  [[nodiscard]] bool visible() const noexcept { return fVisible; }
   [[nodiscard]] std::uint16_t surfaceWidth() const noexcept { return fSurfaceW; }
   [[nodiscard]] std::uint16_t surfaceHeight() const noexcept { return fSurfaceH; }
   [[nodiscard]] const WireCaps &serverCaps() const noexcept { return fServerCaps; }
@@ -885,6 +894,7 @@ private:
   std::uint64_t fLastRootId = 0;
   std::uint32_t fFrameSeq = 0;
   bool fAccepted = false;
+  bool fVisible = true;
   std::uint16_t fSurfaceW = 0;
   std::uint16_t fSurfaceH = 0;
   float fScale = 1.0f;

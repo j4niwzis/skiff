@@ -916,6 +916,20 @@ public:
     return encodeServerMsg(ServerMsg{InputEvent{input_event::Resize{width, height, scale}}});
   }
 
+  [[nodiscard]] std::vector<std::byte> visibility(bool visible) const {
+    return encodeServerMsg(ServerMsg{InputEvent{input_event::Visibility{visible}}});
+  }
+
+  // Hide all DE2 / HostLayer hardware planes owned by this Host (e.g. when its
+  // MountSlot scrolls off-screen or its page is deactivated).
+  void hideHwLayers() {
+    for (auto &[_, surf] : fStore->surfaces) {
+      if (surf && surf->hwLayer) {
+        surf->hwLayer->show(skia::SkIRect::MakeEmpty(), 0, 0);
+      }
+    }
+  }
+
   [[nodiscard]] bool accepted() const noexcept { return fAccepted; }
   [[nodiscard]] std::string_view clientName() const noexcept { return fClientName; }
   [[nodiscard]] std::string_view mountSlot() const noexcept { return fMountSlot; }
@@ -1086,10 +1100,16 @@ struct MountSlot {
   std::string name;
   skia::SkRect rect{};
   bool visible = true;
+  bool effectivelyVisible = true;
   std::unique_ptr<Host> host;
 };
 
 struct SlotClick {
+  std::string slotName;
+  std::vector<std::byte> wireMsg;
+};
+
+struct SlotMessage {
   std::string slotName;
   std::vector<std::byte> wireMsg;
 };
@@ -1103,7 +1123,7 @@ public:
     auto host = std::make_unique<Host>(w, h, scale, layerHost);
     host->setSurfaceOffset(rect.fLeft, rect.fTop);
     Host &ref = *host;
-    fSlots.push_back(MountSlot{std::move(name), rect, true, std::move(host)});
+    fSlots.push_back(MountSlot{std::move(name), rect, true, true, std::move(host)});
     return ref;
   }
 
@@ -1127,30 +1147,63 @@ public:
     return std::nullopt;
   }
 
-  void setSlotVisible(std::string_view name, bool visible) noexcept {
+  [[nodiscard]] std::optional<std::vector<std::byte>> setSlotVisible(std::string_view name, bool visible) {
     for (auto &slot : fSlots) {
       if (slot.name == name) {
         slot.visible = visible;
-        return;
+        if (!visible) {
+          if (slot.host) slot.host->hideHwLayers();
+          if (slot.effectivelyVisible) {
+            slot.effectivelyVisible = false;
+            return slot.host ? std::optional<std::vector<std::byte>>{slot.host->visibility(false)} : std::nullopt;
+          }
+        }
+        return std::nullopt;
       }
     }
+    return std::nullopt;
   }
 
   bool removeSlot(std::string_view name) {
+    for (auto &s : fSlots) {
+      if (s.name == name && s.host) s.host->hideHwLayers();
+    }
     const auto erased = std::erase_if(fSlots, [&](const MountSlot &s) { return s.name == name; });
     return erased > 0;
   }
 
+  // Recompute viewport visibility for all slots given the visible window rect
+  // and scroll offset. Automatically hides off-screen DE2 HostLayers and emits
+  // Visibility(true/false) messages only for slots whose visibility changed.
+  [[nodiscard]] std::vector<SlotMessage> updateViewport(
+      const skia::SkRect &viewport, float scrollX = 0.0f, float scrollY = 0.0f) {
+    std::vector<SlotMessage> msgs;
+    for (auto &slot : fSlots) {
+      if (!slot.host) continue;
+      const skia::SkRect screenRect = slot.rect.makeOffset(-scrollX, -scrollY);
+      slot.host->setSurfaceOffset(screenRect.fLeft, screenRect.fTop);
+      const bool nowVisible = slot.visible && rectsOverlap(screenRect, viewport);
+      if (!nowVisible) {
+        slot.host->hideHwLayers();
+      }
+      if (nowVisible != slot.effectivelyVisible) {
+        slot.effectivelyVisible = nowVisible;
+        msgs.push_back(SlotMessage{slot.name, slot.host->visibility(nowVisible)});
+      }
+    }
+    return msgs;
+  }
+
   void layoutAll() {
     for (auto &slot : fSlots) {
-      if (slot.visible && slot.host) slot.host->layout();
+      if (slot.visible && slot.effectivelyVisible && slot.host) slot.host->layout();
     }
   }
 
   void drawAll(skia::SkCanvas *canvas) {
     if (!canvas) return;
     for (auto &slot : fSlots) {
-      if (!slot.visible || !slot.host) continue;
+      if (!slot.visible || !slot.effectivelyVisible || !slot.host) continue;
       canvas->save();
       canvas->clipRect(slot.rect);
       canvas->translate(slot.rect.fLeft, slot.rect.fTop);
@@ -1159,24 +1212,67 @@ public:
     }
   }
 
-  // Hit-test in reverse slot order (topmost slot first) and route to the hit client.
-  [[nodiscard]] std::optional<SlotClick> click(float x, float y, std::uint8_t button = 0) const {
-    for (auto it = fSlots.rbegin(); it != fSlots.rend(); ++it) {
-      const MountSlot &slot = *it;
-      if (!slot.visible || !slot.host) continue;
-      if (x < slot.rect.fLeft || x > slot.rect.fRight || y < slot.rect.fTop || y > slot.rect.fBottom) {
+  // Draw only slots intersecting `viewport` at scroll offset `(scrollX, scrollY)`.
+  // Off-screen slots are skipped completely (0 Skia work, 0 SurfaceRelease) and
+  // have their DE2 hardware layers hidden.
+  void drawAll(skia::SkCanvas *canvas, const skia::SkRect &viewport,
+               float scrollX = 0.0f, float scrollY = 0.0f) {
+    if (!canvas) return;
+    for (auto &slot : fSlots) {
+      if (!slot.host) continue;
+      const skia::SkRect screenRect = slot.rect.makeOffset(-scrollX, -scrollY);
+      if (!slot.visible || !rectsOverlap(screenRect, viewport)) {
+        slot.host->hideHwLayers();
         continue;
       }
-      if (auto msg = slot.host->click(x - slot.rect.fLeft, y - slot.rect.fTop, button); msg) {
+      slot.host->setSurfaceOffset(screenRect.fLeft, screenRect.fTop);
+      const skia::SkRect clip = skia::SkRect::MakeLTRB(
+          std::max(screenRect.fLeft, viewport.fLeft),
+          std::max(screenRect.fTop, viewport.fTop),
+          std::min(screenRect.fRight, viewport.fRight),
+          std::min(screenRect.fBottom, viewport.fBottom));
+      canvas->save();
+      canvas->clipRect(clip);
+      canvas->translate(screenRect.fLeft, screenRect.fTop);
+      slot.host->drawInto(canvas);
+      canvas->restore();
+    }
+  }
+
+  // Hit-test in reverse slot order (topmost slot first) and route to the hit client.
+  [[nodiscard]] std::optional<SlotClick> click(
+      float x, float y, float scrollX, float scrollY, std::uint8_t button = 0) const {
+    for (auto it = fSlots.rbegin(); it != fSlots.rend(); ++it) {
+      const MountSlot &slot = *it;
+      if (!slot.visible || !slot.effectivelyVisible || !slot.host) continue;
+      const skia::SkRect screenRect = slot.rect.makeOffset(-scrollX, -scrollY);
+      if (x < screenRect.fLeft || x > screenRect.fRight || y < screenRect.fTop || y > screenRect.fBottom) {
+        continue;
+      }
+      if (auto msg = slot.host->click(x - screenRect.fLeft, y - screenRect.fTop, button); msg) {
         return SlotClick{slot.name, std::move(*msg)};
       }
     }
     return std::nullopt;
   }
 
+  [[nodiscard]] std::optional<SlotClick> click(float x, float y, std::uint8_t button = 0) const {
+    return click(x, y, 0.0f, 0.0f, button);
+  }
+
   [[nodiscard]] std::size_t slotCount() const noexcept { return fSlots.size(); }
+  [[nodiscard]] bool isSlotEffectivelyVisible(std::string_view name) const noexcept {
+    for (const auto &slot : fSlots) {
+      if (slot.name == name) return slot.visible && slot.effectivelyVisible;
+    }
+    return false;
+  }
 
 private:
+  [[nodiscard]] static constexpr bool rectsOverlap(const skia::SkRect &a, const skia::SkRect &b) noexcept {
+    return a.fLeft < b.fRight && a.fRight > b.fLeft && a.fTop < b.fBottom && a.fBottom > b.fTop;
+  }
+
   std::vector<MountSlot> fSlots;
 };
 
