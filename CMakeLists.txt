@@ -206,12 +206,16 @@ endif()
 file(GLOB skiff_node_partitions CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/*.cc")
 
+# skiff.wire: internal retained-mode binary UI protocol over bolt (C++26).
+option(SKIFF_WIRE "Build skiff.wire retained-mode binary protocol over bolt" OFF)
+
 # The standard skiff is built as: C++26 where text is shaped (alef is
-# C++26) or the build asks for it, C++23 otherwise. An aggregate's members
+# C++26), skiff.wire is enabled (bolt is C++26), or the build asks for it,
+# C++23 otherwise. An aggregate's members
 # -- a node's parts, a style's declarations -- are walked by the language's
 # binding packs on C++26, by Boost.PFR (as a module) on C++23: the one
 # module, skiff.aggregate, from one file or the other.
-if(SKIFF_TEXT_SHAPING OR (DEFINED CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 26))
+if(SKIFF_TEXT_SHAPING OR SKIFF_WIRE OR (DEFINED CMAKE_CXX_STANDARD AND CMAKE_CXX_STANDARD GREATER_EQUAL 26))
   set(skiff_cxx_standard 26)
   set(skiff_aggregate ${CMAKE_CURRENT_SOURCE_DIR}/src/aggregate/packs.cc)
 else()
@@ -525,6 +529,42 @@ if(SKIFF_WEB AND SKIFF_UI)
   list(PREPEND skiff_built skiff_mirror)
 endif()
 
+# skiff.wire: internal retained-mode binary UI protocol over bolt between
+# Skia-less AGPL-3.0-only skiff clients and a skiffd Skia host.
+if(SKIFF_WIRE AND SKIFF_UI)
+  if(NOT TARGET bolt::bolt)
+    if(COMMAND cme_declare_port)
+      cme_declare_port(NAME bolt PROVIDES bolt
+        GITHUB_REPOSITORY j4niwzis/bolt
+        GIT_TAG main
+        VERSION 0.1.0
+        LICENSE AGPL-3.0-only
+        TARGETS bolt::bolt)
+      cme_options(bolt "BOLT_TESTS OFF" "BOLT_BENCH OFF" "BOLT_INSTALL OFF")
+      cme_find_package(bolt REQUIRED)
+    else()
+      find_package(bolt REQUIRED)
+    endif()
+  endif()
+  add_library(skiff_wire STATIC)
+  add_library(skiff::wire ALIAS skiff_wire)
+  set_target_properties(skiff_wire PROPERTIES
+    EXPORT_NAME wire CXX_STANDARD ${skiff_cxx_standard})
+  target_compile_features(skiff_wire PUBLIC cxx_std_${skiff_cxx_standard})
+  target_sources(skiff_wire
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/proto_codec.cc
+    PUBLIC FILE_SET CXX_MODULES FILES
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/proto.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/transport.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/client.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire/host.cc
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/wire.cc)
+  target_link_libraries(skiff_wire PUBLIC ${PROJECT_NAME} bolt::bolt)
+  list(PREPEND skiff_targets skiff::wire)
+  list(PREPEND skiff_built skiff_wire)
+endif()
+
 # ---- What this library is, said by the library ----
 #
 # A consumer writes find_package(skiff) and this says the rest: where it
@@ -666,6 +706,19 @@ if(SKIFF_INSTALL)
     "    TARGETS splice)\n"
     "  cme_options(splice \"SPLICE_TESTS OFF\")\n"
     "  cme_find_package(splice REQUIRED)\n")
+  if(SKIFF_WIRE)
+    string(APPEND skiff_config
+      "  if(NOT TARGET bolt::bolt)\n"
+      "    cme_declare_port(NAME bolt PROVIDES bolt\n"
+      "      GITHUB_REPOSITORY j4niwzis/bolt\n"
+      "      GIT_TAG main\n"
+      "      VERSION 0.1.0\n"
+      "      LICENSE AGPL-3.0-only\n"
+      "      TARGETS bolt::bolt)\n"
+      "    cme_options(bolt \"BOLT_TESTS OFF\" \"BOLT_BENCH OFF\" \"BOLT_INSTALL OFF\")\n"
+      "    cme_find_package(bolt REQUIRED)\n"
+      "  endif()\n")
+  endif()
   endif()
   if(skiff_cxx_standard LESS 26)
     # As this build did: the module of Boost.PFR imports std, and CMake
@@ -682,6 +735,9 @@ if(SKIFF_INSTALL)
   string(APPEND skiff_config "else()\n")
   if(SKIFF_UI)
     string(APPEND skiff_config "  find_dependency(splice)\n")
+    if(SKIFF_WIRE)
+      string(APPEND skiff_config "  find_dependency(bolt)\n")
+    endif()
   endif()
   if(skiff_cxx_standard LESS 26)
     string(APPEND skiff_config "  find_dependency(Boost COMPONENTS pfr)\n")
@@ -725,12 +781,19 @@ if(SKIFF_INSTALL)
   # skiff::core's imported splice -- as skiff::model's, below, Boost.PFR --
   # with nothing saying where it was.
   string(APPEND skiff_config
-    "foreach(skiff_target IN ITEMS skiff::core skiff::skiff)\n"
+    "foreach(skiff_target IN ITEMS skiff::core skiff::skiff skiff::wire)\n"
     "  if(TARGET \${skiff_target})\n"
     "    set_property(TARGET \${skiff_target} APPEND PROPERTY INTERFACE_LINK_LIBRARIES splice)\n"
     "    set_property(TARGET \${skiff_target} APPEND PROPERTY IMPORTED_CXX_MODULES_LINK_LIBRARIES splice)\n"
     "  endif()\n"
     "endforeach()\n")
+  if(SKIFF_WIRE)
+    string(APPEND skiff_config
+      "if(TARGET skiff::wire AND TARGET bolt::bolt)\n"
+      "  set_property(TARGET skiff::wire APPEND PROPERTY INTERFACE_LINK_LIBRARIES bolt::bolt)\n"
+      "  set_property(TARGET skiff::wire APPEND PROPERTY IMPORTED_CXX_MODULES_LINK_LIBRARIES bolt::bolt)\n"
+      "endif()\n")
+  endif()
   endif()
   # Boost.PFR, on C++23, where skiff.aggregate is: skiff::model and every
   # target over it. Said only of skiff::skiff, a consumer compiling the

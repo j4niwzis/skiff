@@ -778,6 +778,17 @@ inline std::vector<std::uint8_t> rgbaPixels(const SkImage &image) {
          std::views::join | std::ranges::to<std::vector>();
 }
 
+inline Sp<SkImage> imageFromRGBA(int width, int height, const std::uint8_t *rgba) {
+  if (width <= 0 || height <= 0 || rgba == nullptr) return nullptr;
+  const std::size_t n = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+  std::vector<SkColor> colours(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::size_t k = i * 4u;
+    colours[i] = colorSetARGB(rgba[k + 3u], rgba[k], rgba[k + 1u], rgba[k + 2u]);
+  }
+  return std::make_shared<SkImage>(Pixels{width, height, std::move(colours)});
+}
+
 class SkBitmap {
 public:
   // What is written into it: taken as written -- nothing reads it back.
