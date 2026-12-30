@@ -332,25 +332,54 @@ inline void search(const Shape &in, TypeKey want, Steps &way, std::vector<Steps>
   }
   std::visit(detail::SearchInto{want, way, found}, in.fKind);
 }
-// Every way from a shape to what is wanted: a field's, the way to its
-// aggregate, and on into the member.
-[[nodiscard]] inline std::vector<Steps> pathsTo(const Shape &in, const Want &want) {
+// Every way from a shape to what is wanted -- a field's, the way to its
+// aggregate, and on into the member -- and the one way, where there is one:
+// none where there is none, or more than one, which the static search would
+// not compile. Found once for a shape and a part, and kept: a type's shape
+// never changes. Looked for again at each bound node of each refresh, through
+// the whole model's shape, it was four fifths of what a program did as a
+// message was sent or a chat scrolled.
+struct Ways {
+  std::vector<Steps> fAll;
+  std::optional<Steps> fOne;
+};
+namespace detail {
+struct WayKey {
+  const Shape *fFrom;
+  TypeKey fType;
+  std::optional<std::size_t> fMember;
+  friend bool operator==(const WayKey &, const WayKey &) = default;
+};
+struct WayHash {
+  std::size_t operator()(const WayKey &key) const {
+    constexpr std::size_t kMix = static_cast<std::size_t>(0x9e3779b97f4a7c15ull);
+    std::size_t made = std::hash<const Shape *>{}(key.fFrom);
+    made = made * kMix ^ std::hash<TypeKey>{}(key.fType);
+    return made * kMix ^ (key.fMember ? *key.fMember + 1 : 0);
+  }
+};
+[[nodiscard]] inline Ways searched(const Shape &in, const Want &want) {
   Steps way;
-  std::vector<Steps> found;
-  search(in, want.fType, way, found);
+  Ways found;
+  search(in, want.fType, way, found.fAll);
   if (want.fMember)
-    for (Steps &each : found)
+    for (Steps &each : found.fAll)
       each.push_back(step::member{*want.fMember});
+  if (found.fAll.size() == 1)
+    found.fOne = found.fAll.front();
   return found;
 }
-// The one way, where there is one: else nothing -- none, or more than one,
-// which the static search would not compile.
-[[nodiscard]] inline std::optional<Steps> pathTo(const Shape &in, const Want &want) {
-  auto found = pathsTo(in, want);
-  if (found.size() != 1)
-    return std::nullopt;
-  return std::move(found.front());
+} // namespace detail
+// (A thread's own, needing no lock; what is in it stays where it is.)
+[[nodiscard]] inline const Ways &waysTo(const Shape &in, const Want &want) {
+  thread_local std::unordered_map<detail::WayKey, Ways, detail::WayHash> kept;
+  const detail::WayKey key{&in, want.fType, want.fMember};
+  if (const auto found = kept.find(key); found != kept.end())
+    return found->second;
+  return kept.emplace(key, detail::searched(in, want)).first->second;
 }
+[[nodiscard]] inline const std::vector<Steps> &pathsTo(const Shape &in, const Want &want) { return waysTo(in, want).fAll; }
+[[nodiscard]] inline const std::optional<Steps> &pathTo(const Shape &in, const Want &want) { return waysTo(in, want).fOne; }
 // The shape at the end of a way: each step taken where it fits its kind --
 // a member of an aggregate, into a tracked part -- and none where one does
 // not.

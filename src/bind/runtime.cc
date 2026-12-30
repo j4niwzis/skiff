@@ -92,7 +92,7 @@ inline bool scopeLeads(const AnyModel &model, const mrt::Place &here, const mrt:
   const mrt::Shape *at = mrt::shapeAt(*model.fRoot, here.fSteps);
   if (at == nullptr)
     return false;
-  const auto way = mrt::pathTo(*at, want);
+  const auto &way = mrt::pathTo(*at, want);
   if (!way)
     return keys == 0;
   const auto keyed = std::ranges::count_if(*way, [](const mrt::Step &one) {
@@ -514,7 +514,7 @@ void refreshDerived(void *node, const DerivedPart &part, const AnyModel &model) 
   values.reserve(part.fCount);
   model::Revision now = 0;
   for (const mrt::Want &want : std::span(part.fReads, part.fCount)) {
-    const auto way = mrt::pathTo(*model.fRoot, want);
+    const auto &way = mrt::pathTo(*model.fRoot, want);
     if (!way)
       return;
     const mrt::Seen seen = model.look(mrt::Place{*way, {}});
@@ -754,24 +754,8 @@ public:
 private:
   AnyModel fModel;
   const std::vector<mrt::Place> *fChanged;
-  // The way to what is wanted below a shape, found once for each.
-  std::map<std::pair<const mrt::Shape *, std::pair<mrt::TypeKey, std::optional<std::size_t>>>, std::optional<mrt::Steps>>
-      fWays;
-  std::map<std::pair<mrt::TypeKey, std::optional<std::size_t>>, bool> fOwned;
-
-  const std::optional<mrt::Steps> &wayFrom(const mrt::Shape &from, const mrt::Want &want) {
-    const auto key = std::pair{&from, std::pair{want.fType, want.fMember}};
-    if (const auto found = fWays.find(key); found != fWays.end())
-      return found->second;
-    return fWays.emplace(key, mrt::pathTo(from, want)).first->second;
-  }
   // Whether a part is anywhere in this model: its nodes, not another's.
-  bool owns(const mrt::Want &want) {
-    const auto key = std::pair{want.fType, want.fMember};
-    if (const auto found = fOwned.find(key); found != fOwned.end())
-      return found->second;
-    return fOwned.emplace(key, !mrt::pathsTo(*fModel.fRoot, want).empty()).first->second;
-  }
+  bool owns(const mrt::Want &want) const { return !mrt::pathsTo(*fModel.fRoot, want).empty(); }
   bool onTheWay(const mrt::Place &place) const {
     return fChanged == nullptr ||
            std::ranges::any_of(*fChanged, [&](const mrt::Place &changed) { return mrt::related(place, changed); });
@@ -784,7 +768,7 @@ private:
     const mrt::Shape *at = mrt::shapeAt(*fModel.fRoot, here.fSteps);
     if (at == nullptr)
       return std::nullopt;
-    const auto &way = wayFrom(*at, want);
+    const auto &way = mrt::pathTo(*at, want);
     if (!way)
       return here.fSteps.empty() || !keys.empty() ? std::nullopt : this->fromRoot(want);
     mrt::Place place = here;
@@ -797,7 +781,7 @@ private:
   std::optional<mrt::Place> fromRoot(const mrt::Want &want) {
     if (fBeyond != nullptr)
       *fBeyond = true;
-    const auto &way = wayFrom(*fModel.fRoot, want);
+    const auto &way = mrt::pathTo(*fModel.fRoot, want);
     if (!way || std::ranges::any_of(*way, [](const mrt::Step &one) { return std::visit(spl::overloaded{[](mrt::step::at) { return true; }, [](const auto &) { return false; }}, one); }))
       return std::nullopt;
     mrt::Place place;
@@ -878,7 +862,7 @@ private:
   // innermost Local whose state has it, else from the model.
   void bound(scene::AnyNodeRef node, const BoundPart &part, const mrt::Place &here, const LocalFrame *frames) {
     for (const LocalFrame *frame = frames; frame != nullptr; frame = frame->fOuter) {
-      if (const auto way = mrt::pathTo(*frame->fModel.fRoot, part.fWant)) {
+      if (const auto &way = mrt::pathTo(*frame->fModel.fRoot, part.fWant)) {
         // A Local's: shown by the walk over the whole tree -- and, made since
         // (mounted by this walk, as the model asked: a menu opened), at once
         // in any walk. Left to the next whole walk, a menu made as a press
@@ -1093,9 +1077,9 @@ private:
     const mrt::Shape *at = mrt::shapeAt(*fModel.fRoot, here.fSteps);
     if (at == nullptr)
       return std::nullopt;
-    const auto way = mrt::pathTo(*at, want);
+    const auto &way = mrt::pathTo(*at, want);
     if (!way && !here.fSteps.empty() && keys.empty())
-      if (const auto whole = mrt::pathTo(*fModel.fRoot, want); whole && !std::ranges::any_of(*whole, [](const mrt::Step &one) { return std::visit(spl::overloaded{[](mrt::step::at) { return true; }, [](const auto &) { return false; }}, one); })) {
+      if (const auto &whole = mrt::pathTo(*fModel.fRoot, want); whole && !std::ranges::any_of(*whole, [](const mrt::Step &one) { return std::visit(spl::overloaded{[](mrt::step::at) { return true; }, [](const auto &) { return false; }}, one); })) {
         mrt::Place place;
         place.fSteps = *whole;
         return place;
@@ -1224,7 +1208,7 @@ private:
   bool ownInLocal(const PipeAt &, const mrt::Want &, const OwnEdit &) { return false; }
   bool ownInLocal(const ScopeAt &, const mrt::Want &, const OwnEdit &) { return false; }
   bool ownInLocal(const LocalAt &local, const mrt::Want &want, const OwnEdit &edit) {
-    const auto way = mrt::pathTo(*local.fModel.fRoot, want);
+    const auto &way = mrt::pathTo(*local.fModel.fRoot, want);
     // (Not where the part is of another type than the change's.)
     if (!way || !local.fModel.apply(mrt::Place{*way, {}}, edit.fChange))
       return false;
@@ -1306,7 +1290,7 @@ private:
     return true;
   }
   bool editAt(const LocalAt &local, const OverEdit &over) {
-    if (const auto way = mrt::pathTo(*local.fModel.fRoot, over.fWant)) {
+    if (const auto &way = mrt::pathTo(*local.fModel.fRoot, over.fWant)) {
       (void)local.fModel.apply(mrt::Place{*way, over.fKeys}, over.fChange);
       ++localEpoch();
       return true;
