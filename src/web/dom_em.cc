@@ -61,6 +61,10 @@ EM_JS(void, skiffDomClear, (int h), {
 EM_JS(void, skiffDomDestroy, (int h), {
   const el = Module.skiffDom.els[h];
   if (el && el.parentNode) el.parentNode.removeChild(el);
+  if (el) {
+    el.skiffPicture = null;  // one still being made is not wanted
+    if (el.skiffUrl) URL.revokeObjectURL(el.skiffUrl);
+  }
   Module.skiffDom.els[h] = null;
 });
 EM_JS(void, skiffDomAppend, (int parent, int child), {
@@ -196,6 +200,25 @@ EM_JS(char *, skiffDomObjectUrl, (const unsigned char *p, int len, const char *m
   const out = _malloc(n);
   stringToUTF8(s, out, n);
   return out;
+});
+// An <img>'s picture from its pixels: written as a file of its own, the
+// element pointed at it -- the one it showed staying until then, and one
+// asked for meanwhile taking its place.
+EM_JS(void, skiffDomPicture, (int h, const unsigned char *p, int len, int width, int height, const char *k, int kl), {
+  const el = Module.skiffDom.els[h];
+  const key = UTF8ToString(k, kl);
+  el.skiffPicture = key;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(HEAPU8.slice(p, p + len)), width, height), 0, 0);
+  canvas.toBlob((blob) => {
+    if (!blob || el.skiffPicture !== key) return;
+    const was = el.skiffUrl;
+    el.skiffUrl = URL.createObjectURL(blob);
+    el.src = el.skiffUrl;
+    if (was) URL.revokeObjectURL(was);
+  });
 });
 EM_JS(void, skiffDomScrollTo, (int h, float offset), {
   const el = Module.skiffDom.els[h];
@@ -339,9 +362,14 @@ std::string objectUrl(std::span<const unsigned char> bytes, std::string_view mim
   std::free(p);
   return out;
 }
-// In a browser, pictures come by their URLs (objectUrl): an element given
-// pixels here keeps their key.
-void picture(Handle h, const std::vector<std::uint8_t> &, int, int, std::string_view key) { attr(h, "data-skiff-picture", key); }
+// An element given pixels: its key kept, and a picture made of them. Only the
+// key was kept, and nothing given pixels -- a face, a photo, the wallpaper --
+// was seen on a page.
+void picture(Handle h, const std::vector<std::uint8_t> &rgba, int width, int height, std::string_view key) {
+  attr(h, "data-skiff-picture", key);
+  if (width > 0 && height > 0 && rgba.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u)
+    skiffDomPicture(static_cast<int>(h), rgba.data(), static_cast<int>(rgba.size()), width, height, key.data(), static_cast<int>(key.size()));
+}
 void scrollTo(Handle h, float offset) {
   skiffDomInit();
   skiffDomScrollTo(static_cast<int>(h), offset);

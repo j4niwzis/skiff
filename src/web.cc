@@ -105,6 +105,9 @@ struct Css {
 // its placed children are placed in. Put into the document with the theme.
 [[nodiscard]] inline std::string pageCss() {
   return ".skiff-stack{position:relative}\n"
+         // A picture not here yet, or with no pixels: nothing, not the frame
+         // a browser puts round an <img> that has none.
+         "img:not([src]){visibility:hidden}\n"
          "[data-skiff-hover]:hover{background-color:var(--skiff-hover-bg)!important}\n"
          "[data-skiff-focus]:focus-within{background-color:var(--skiff-focus-bg)!important}\n"
          "[data-skiff-reveal]{opacity:0;transition:opacity .12s}\n"
