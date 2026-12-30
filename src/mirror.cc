@@ -60,6 +60,9 @@ using skiff::web::cssAlignment;
 // as big as its biggest), or in a view that scrolls.
 struct in_flex {
   bool row = false;
+  // Its own padding: a part out of its flow is placed in what the padding
+  // leaves, where the engine places it from the padding's outer edge.
+  scene::Margin padding{};
 };
 struct in_cell {};
 struct in_scroll {};
@@ -84,8 +87,14 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
   if (!s.fVisible)
     m.style(css::display{css::none{}});
   const bool relX = s.fRelativeSizeAxes.has<scene::axis::x>(), relY = s.fRelativeSizeAxes.has<scene::axis::y>();
-  sizeOf<css::width>(m, s.fWidth, relX, s.fAutoSizeAxes.has<scene::axis::x>(), s.fMargin.totalX());
-  sizeOf<css::height>(m, s.fHeight, relY, s.fAutoSizeAxes.has<scene::axis::y>(), s.fMargin.totalY());
+  // Placed out of a flow: a share of what its holder's padding leaves, and
+  // from there -- the engine's box for it is the padding's too. A face hung
+  // beside its bubble, in the padding kept for it, stood that padding further
+  // out, past the window's edge; a bubble's time, on its corner.
+  const scene::Margin around = spl::visit(
+      spl::overloaded{[&](const in_flex &flow) { return s.fOutOfFlow ? flow.padding : scene::Margin{}; }, [](const auto &) { return scene::Margin{}; }}, holder);
+  sizeOf<css::width>(m, s.fWidth, relX, s.fAutoSizeAxes.has<scene::axis::x>(), s.fMargin.totalX() + around.totalX());
+  sizeOf<css::height>(m, s.fHeight, relY, s.fAutoSizeAxes.has<scene::axis::y>(), s.fMargin.totalY() + around.totalY());
   // A grid or flex item's automatic minimum is its content's size. Scene
   // containers may be smaller than their contents (notably a timeline),
   // so that minimum must not push the composer outside the window.
@@ -142,12 +151,12 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
   css::transforms transform;
   const auto anchored = [&](bool absolute) {
     m.style(absolute ? css::position{css::absolute{}} : css::position{css::relative{}});
-    const auto offset = [](float at, float margins) {
-      if (at * margins == 0.0f) return css::Length{css::percent{at * 100.0f}};
-      return css::Length{css::calculated{css::percent{at * 100.0f}, css::pixels{at * margins}}};
+    const auto offset = [](float at, float margins, float before) {
+      if (at * margins == before) return css::Length{css::percent{at * 100.0f}};
+      return css::Length{css::calculated{css::percent{at * 100.0f}, css::pixels{at * margins - before}}};
     };
-    m.style(css::left{offset(s.fAnchor.x, s.fMargin.totalX())});
-    m.style(css::top{offset(s.fAnchor.y, s.fMargin.totalY())});
+    m.style(css::left{offset(s.fAnchor.x, s.fMargin.totalX() + around.totalX(), around.fLeft)});
+    m.style(css::top{offset(s.fAnchor.y, s.fMargin.totalY() + around.totalY(), around.fTop)});
     if (s.fOrigin.x != 0.0f || s.fOrigin.y != 0.0f)
       transform.values.emplace_back(css::translate{css::percent{-s.fOrigin.x * 100.0f}, css::percent{-s.fOrigin.y * 100.0f}});
   };
@@ -320,6 +329,7 @@ template <class PictureOf>
                                       m.style(css::line_height{1.25f});
                                       m.style(css::color{css::argb{words.colour}});
                                       if (words.bold) m.style(css::font_weight{css::bold{}});
+                                      if (words.monospace) m.style(css::font_family{css::monospace{}});
                                       if (words.elided) {
                                         m.style(css::white_space{css::nowrap{}});
                                         m.style(css::overflow{css::hidden{}});
@@ -798,6 +808,22 @@ private:
   }
 };
 
+// Where the engine has a view: how far scrolled, and how far it scrolls. The
+// engine measures the contents itself, so its end is not where skiff has it.
+struct EngineScroll {
+  float offset = 0.0f;
+  float extent = std::numeric_limits<float>::infinity();  // not said: unknown
+  [[nodiscard]] bool known() const { return extent != std::numeric_limits<float>::infinity(); }
+  [[nodiscard]] bool atEnd() const { return known() && offset >= extent - 1.0f; }
+};
+[[nodiscard]] inline EngineScroll engineScroll(float offset) { return {offset}; }
+[[nodiscard]] inline EngineScroll engineScroll(const std::pair<float, float> &of) { return {of.first, of.second}; }
+// What a scene's view has of itself: its offset, and its end.
+struct SceneScroll {
+  float offset = 0.0f, extent = 0.0f;
+  [[nodiscard]] bool atEnd() const { return extent > 0.0f && offset >= extent - 0.5f; }
+};
+
 } // namespace detail
 
 // A scene's tree, mirrored: one element per node, kept by the node's id,
@@ -906,9 +932,11 @@ public:
 
   // The engine's scrolling, read back into skiff's views that scroll before
   // a frame: `scrolledOf(element)` how far the engine has an element
-  // scrolled. What skiff makes of where its views are -- a list's rows near
+  // scrolled -- and, as a pair's second, how far it scrolls: then its end is
+  // skiff's end, however differently the two measure what is in it. What skiff makes of where its views are -- a list's rows near
   // its edge asked for, what is read -- goes by the engine's scrolling.
   template <class Root, class ScrolledOf> void readScrolled(Root &root, ScrolledOf &&scrolledOf) {
+    fExtentsKnown = std::same_as<std::remove_cvref_t<std::invoke_result_t<ScrolledOf &, dom::Handle>>, std::pair<float, float>>;
     this->readIn(root, scrolledOf);
   }
 
@@ -950,8 +978,12 @@ private:
     Markup markup;
     std::vector<dom::Handle> children;
     std::vector<std::pair<skiff::web::Part, dom::Handle>> inner;
-    // Where it was scrolled, as last said either way.
+    // Where skiff had it scrolled, as last said either way; whether that was
+    // its end; and where the engine had it, as last read (not since skiff
+    // moved it).
     float scrolled = 0.0f;
+    bool atEnd = false;
+    std::optional<float> engine;
     // Where skiff laid the node out, as last written.
     skia::SkRect bounds = skia::SkRect::MakeEmpty();
     // The pictures given, by part: the key of each.
@@ -978,9 +1010,9 @@ private:
   }
   // How far a view that scrolls is scrolled, as skiff has it: none for what
   // does not scroll.
-  template <class N> [[nodiscard]] static std::optional<float> scrolledOf(N &node) {
+  template <class N> [[nodiscard]] static std::optional<detail::SceneScroll> scrolledOf(N &node) {
     if constexpr (requires(const N &n) { { n.current() } -> std::convertible_to<float>; n.extent(); })
-      return node.current();
+      return detail::SceneScroll{node.current(), node.extent()};
     else
       return std::nullopt;
   }
@@ -989,7 +1021,10 @@ private:
     scene::detail::settle(node);
     return this->write(node.fState, node.look(), node.acceptsInput(), holder, [&](auto &&each) { node.forEachChild(each); },
                        [&](Markup &into, Pictures &pictures) { return this->recordErased(node, into, pictures); },
-                       [&] { return node.scrollOffset(); }, [](const scene::TextLink &) -> const skia::SkImage * { return nullptr; });
+                       [&] {
+                         return node.scrollOffset().transform([&](float offset) { return detail::SceneScroll{offset, node.scrollExtent()}; });
+                       },
+                       [](const scene::TextLink &) -> const skia::SkImage * { return nullptr; });
   }
   // A node that paints itself, recorded as elements where all it paints has
   // one (HtmlPainter); whether it was. Else -- a path, a picture; an erased
@@ -1055,18 +1090,27 @@ private:
                     Children &&children, Records &&records, Scrolled &&scrolled, PictureOf &&pictureOf) {
     Markup now;
     Pictures pictures;
-    const detail::Holder theirs = detail::kindOf(now, look, pictureOf, pictures);
+    detail::Holder theirs = detail::kindOf(now, look, pictureOf, pictures);
+    spl::visit(spl::overloaded{[&](detail::in_flex &flow) { flow.padding = state.fPadding; }, [](auto &) {}}, theirs);
     detail::stateOf(now, state, holder);
     // Text's pixel size was measured by skiff's font stack. Let this
     // engine measure it: its font metrics and line breaks can differ.
     // Reusing the measured height clipped lines and overlapped later rows.
     spl::visit(spl::overloaded{[&](const scene::look::words &words) {
                                 now.eraseStyle<css::height>();
+                                // Broken where its room ends: as wide as its
+                                // words, within that room, and no wider at its
+                                // least than a letter. Said max-content, a long
+                                // line's length was the least of everything it
+                                // is in too, and no box round it held it: a
+                                // block of code ran out of its bubble, past the
+                                // window's edge.
+                                const bool breaks = !words.elided && words.wrapped != std::optional(false);
                                 if (!state.fRelativeSizeAxes.has<scene::axis::x>() && !state.fGrowAxes.has<scene::axis::x>()) {
-                                  now.style(css::width{css::max_content{}});
+                                  now.style(breaks ? css::width{css::fit_content{}} : css::width{css::max_content{}});
                                   now.style(state.fMaxWidth > 0.0f ? css::max_width{css::pixels{state.fMaxWidth}} : css::max_width{css::percent{100}});
                                 }
-                                if (!words.elided && words.wrapped != std::optional(false)) now.style(css::overflow_wrap{css::break_word{}});
+                                if (breaks) now.style(css::overflow_wrap{css::anywhere{}});
                               }, [](const auto &) {}}, look);
     // Scene masking clips the viewport, but overflow:hidden also disables
     // the engine's own scrolling. A scrolling look owns its overflow.
@@ -1127,9 +1171,16 @@ private:
     // A view that scrolls: scrolled by the engine, its offset read back into
     // skiff before the frame (readScrolled); moved by skiff itself (a jump,
     // following its end), written to the engine.
-    if (const std::optional<float> offset = scrolled(); offset && std::abs(*offset - shown.scrolled) > 0.5f) {
-      fScrollDue.emplace_back(shown.handle, *offset);
-      shown.scrolled = *offset;
+    // At its end, to the engine's end: the offset skiff's own end is at
+    // stopped short of it, or past it.
+    if (const std::optional<detail::SceneScroll> at_now = scrolled()) {
+      const bool end = fExtentsKnown && at_now->atEnd();
+      if (std::abs(at_now->offset - shown.scrolled) > 0.5f || (end && !shown.atEnd)) {
+        fScrollDue.emplace_back(shown.handle, end ? -1.0f : at_now->offset);
+        shown.scrolled = at_now->offset;
+        shown.engine.reset();
+      }
+      shown.atEnd = end;
     }
     shown.seen = fPass;
     shown.bounds = state.fBounds;
@@ -1191,29 +1242,45 @@ private:
     if (selected) return;
     node.forEachChild([&](scene::AnyNodeRef &child) { this->selectIn(child, id, anchor, caret, selected); });
   }
+  // A view as the engine has it now: where skiff's goes for it, where the
+  // reader moved it. Near its end, as far from skiff's end as it is from the
+  // engine's -- at the end, at the end: read as an offset, a chat at its
+  // newest was short of skiff's end, and its way down stood over it. At
+  // skiff's end, and not moved, but short of the engine's -- what it holds
+  // came out taller there: to its end again.
+  [[nodiscard]] std::optional<float> moved(Shown &shown, const detail::EngineScroll &engine, const detail::SceneScroll &had) {
+    const float was = shown.engine.value_or(shown.atEnd && engine.known() ? engine.extent : std::min(shown.scrolled, engine.extent));
+    shown.engine = engine.offset;
+    if (std::abs(engine.offset - was) <= 0.5f) {
+      if (shown.atEnd && engine.known() && !engine.atEnd()) {
+        fScrollDue.emplace_back(shown.handle, -1.0f);
+        shown.engine.reset();
+      }
+      return std::nullopt;
+    }
+    const float left = engine.extent - engine.offset;
+    const float to = !engine.known()         ? engine.offset
+                     : engine.atEnd()        ? had.extent
+                     : left < engine.offset  ? std::max(0.0f, had.extent - left)
+                                             : std::min(engine.offset, std::max(0.0f, had.extent - left));
+    shown.scrolled = to;
+    shown.atEnd = engine.atEnd();
+    return std::abs(to - had.offset) > 0.5f ? std::optional(to) : std::nullopt;
+  }
   template <class N, class ScrolledOf> void readIn(N &node, ScrolledOf &scrolledOf) {
     if constexpr (requires(N &n) { n.setCurrent(0.0f); { n.current() } -> std::convertible_to<float>; n.extent(); }) {
-      if (const auto found = fShown.find(node.fState.fId); found != fShown.end()) {
-        const float engine = scrolledOf(found->second.handle);
-        if (std::abs(engine - found->second.scrolled) > 0.5f) {
-          found->second.scrolled = engine;
-          if (std::abs(engine - node.current()) > 0.5f) node.setCurrent(engine);
-        }
-      }
+      if (const auto found = fShown.find(node.fState.fId); found != fShown.end())
+        if (const auto to = this->moved(found->second, detail::engineScroll(scrolledOf(found->second.handle)), {node.current(), node.extent()}))
+          node.setCurrent(*to);
     }
     scene::eachChild(node, [&](auto &child) { this->readIn(child, scrolledOf); });
   }
   template <class ScrolledOf> void readIn(scene::AnyNodeRef &ref, ScrolledOf &scrolledOf) {
     scene::ErasedNode node(ref);
-    if (const auto offset = node.scrollOffset()) {
-      if (const auto found = fShown.find(node.fState.fId); found != fShown.end()) {
-        const float engine = scrolledOf(found->second.handle);
-        if (std::abs(engine - found->second.scrolled) > 0.5f) {
-          found->second.scrolled = engine;
-          if (std::abs(engine - *offset) > 0.5f) node.setScrollOffset(engine);
-        }
-      }
-    }
+    if (const auto offset = node.scrollOffset())
+      if (const auto found = fShown.find(node.fState.fId); found != fShown.end())
+        if (const auto to = this->moved(found->second, detail::engineScroll(scrolledOf(found->second.handle)), {*offset, node.scrollExtent()}))
+          node.setScrollOffset(*to);
     node.forEachChild([&](scene::AnyNodeRef &child) { this->readIn(child, scrolledOf); });
   }
 
@@ -1227,6 +1294,8 @@ private:
   dom::Handle fInto;
   std::vector<std::pair<dom::Handle, float>> fScrollDue;
   std::uint64_t fPass = 0;
+  // Whether the engine says where its views end (readScrolled).
+  bool fExtentsKnown = false;
   // The next element written is the root's (sync): the whole page.
   bool fAtRoot = false;
   std::unordered_map<scene::NodeId, Shown> fShown;

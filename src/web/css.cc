@@ -57,6 +57,8 @@ using bold = keyword<"bold">;
 using vertical = keyword<"vertical">;
 using middle = keyword<"middle">;
 using max_content = keyword<"max-content">;
+using fit_content = keyword<"fit-content">;
+using anywhere = keyword<"anywhere">;
 using min_content = keyword<"min-content">;
 
 struct zero { friend bool operator==(zero, zero) = default; };
@@ -70,7 +72,7 @@ struct calculated {
   friend bool operator==(calculated, calculated) = default;
 };
 using Length = std::variant<zero, pixels, percent, vmax, calculated>;
-using Size = std::variant<zero, pixels, percent, vmax, calculated, auto_, max_content, min_content>;
+using Size = std::variant<zero, pixels, percent, vmax, calculated, auto_, max_content, min_content, fit_content>;
 using Display = std::variant<none, flex_box, grid, block, webkit_box>;
 using Alignment = std::variant<flex_start, flex_end, center, stretch, start, end>;
 using Justification = std::variant<flex_start, flex_end, center, space_between, space_around>;
@@ -191,7 +193,7 @@ using order = property<"order", int>;
 using overflow = property<"overflow", std::variant<hidden, auto_, visible>>;
 using overflow_x = property<"overflow-x", std::variant<hidden, auto_, visible>>;
 using overflow_y = property<"overflow-y", std::variant<hidden, auto_, visible>>;
-using overflow_wrap = property<"overflow-wrap", break_word>;
+using overflow_wrap = property<"overflow-wrap", std::variant<break_word, anywhere>>;
 using transform = property<"transform", transforms>;
 using flex = property<"flex", flex_values>;
 using flex_shrink = property<"flex-shrink", float>;

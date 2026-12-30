@@ -255,6 +255,95 @@ TEST(Mirror, AScrollInsideHeldContentIsReadBackToo) {
   EXPECT_FLOAT_EQ(view->current(), 45.0f);
 }
 
+// The engine measures what a view holds itself: its end is not where skiff
+// has it. At the end in the one, at the end in the other; what comes out
+// taller in the engine followed to its end; and moved by the reader, as far
+// from the end.
+TEST(Mirror, AViewsEndIsTheEnginesEnd) {
+  dom::reset();
+  scene::Scene tree(nodes::ScrollContainer(::skiff::compose::build(
+      c::column(c::vbox(4.0f, {.fillX = true, .autoSize = scene::axes::kY}), Plate{}, Plate{}, Plate{}, Plate{}))));
+  const auto lay = [&] { (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 40.0f)); };
+  lay();
+  const float end = tree.root().extent();
+  ASSERT_GT(end, 40.0f);
+  mirror::Mirror shown;
+  // The engine: 30 longer than skiff has it, and where it is scrolled.
+  float extent = end + 30.0f, at = 0.0f;
+  dom::Handle viewport = dom::kNone;
+  const auto frame = [&] {
+    shown.readScrolled(tree.root(), [&](dom::Handle one) { return one == viewport ? std::pair(at, extent) : std::pair(0.0f, 0.0f); });
+    lay();
+    shown.sync(tree.root());
+    viewport = shown.elementOf(tree.root().fState);
+  };
+  const auto said = [&](std::string_view what) { return dom::dump(viewport).contains(std::format("data-skiff-scroll=\"{}\"", what)); };
+  frame();
+  // Skiff at its end: the engine told so, not skiff's offset.
+  tree.root().setCurrent(end);
+  frame();
+  EXPECT_TRUE(said("end")) << dom::dump(viewport).substr(0, 200);
+  at = extent;
+  frame();
+  EXPECT_FLOAT_EQ(tree.root().current(), end);
+  // Taller in the engine alone: followed, and still skiff's end.
+  dom::scrollTo(viewport, 0.0f);
+  extent += 50.0f;
+  frame();
+  EXPECT_TRUE(said("end"));
+  EXPECT_FLOAT_EQ(tree.root().current(), end);
+  at = extent;
+  frame();
+  // The reader up a little: as far from the end, and not pulled back.
+  dom::scrollTo(viewport, 7.0f);
+  at = extent - 20.0f;
+  frame();
+  EXPECT_FLOAT_EQ(tree.root().current(), end - 20.0f);
+  frame();
+  EXPECT_TRUE(said("7")) << "the engine is not moved for what the reader did";
+  // And down again.
+  at = extent;
+  frame();
+  EXPECT_FLOAT_EQ(tree.root().current(), end);
+}
+
+// A part placed out of its row's flow -- a face beside a bubble, in the
+// padding kept for it -- is placed from inside the padding, as skiff places
+// it: the engine's own place for it is from the padding's outer edge.
+TEST(Mirror, APartOutOfTheFlowIsPlacedInsideThePadding) {
+  dom::reset();
+  scene::Scene tree(::skiff::compose::build(c::row(
+      c::hbox(0.0f, {.fillX = true, .height = 60.0f, .padding = {2.0f, 6.0f, 4.0f, 48.0f}}),
+      c::styled({.place = scene::anchor::kBottomLeft, .x = -48.0f, .width = 36.0f, .height = 36.0f}, nodes::Box<>(0xffff0000u)),
+      c::styled({.place = scene::anchor::kTopLeft, .fill = true}, nodes::Box<>(0xff00ff00u)))));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 60.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("left:calc(0% - -48px);")) << html;
+  EXPECT_TRUE(html.contains("top:calc(100% - 4px);")) << html;
+  EXPECT_TRUE(html.contains("width:calc(100% - 54px);")) << html;
+  EXPECT_TRUE(html.contains("height:calc(100% - 6px);")) << html;
+}
+
+// Code: in the monospace face, and broken where its room ends, however long
+// its line -- never making what holds it wider.
+TEST(Mirror, ALongLineIsBrokenInItsRoom) {
+  dom::reset();
+  nodes::Text code(std::string(400, 'x'), 13.0f, 0xff000000u);
+  code.setMonospace(true);
+  code.setWrapped(true);
+  scene::Scene tree(c::column(c::vbox(0.0f, {.width = 100.0f, .autoSize = scene::axes::kY}), std::move(code)));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 400.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("width:fit-content;")) << html;
+  EXPECT_TRUE(html.contains("overflow-wrap:anywhere;")) << html;
+  EXPECT_TRUE(html.contains("font-family:monospace;")) << html;
+  EXPECT_FALSE(html.contains("max-content")) << html;
+}
+
 // The root the whole page, whatever it is: a column, or a wrapper over held
 // content (a debug build's root), whose element is the wrapper's.
 TEST(Mirror, TheRootIsTheWholePage) {

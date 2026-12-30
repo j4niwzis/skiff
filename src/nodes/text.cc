@@ -581,7 +581,8 @@ public:
                                      .linkColour = fLinkColour,
                                      .quoteColour = fQuoteColour,
                                      .wrapped = fWrapChoice,
-                                     .elided = fElided};
+                                     .elided = fElided,
+                                     .monospace = fMonospace};
   }
 
   // Cut to this width instead of sizing to the text.

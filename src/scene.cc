@@ -5185,6 +5185,7 @@ struct NodeOps {
   // Optional scrolling hooks for walks through held content. A page's
   // engine must both follow a scene jump and give user scrolling back.
   std::optional<float> (*fScrollOffset)(void *);
+  float (*fScrollExtent)(void *);  // its end, where it scrolls
   void (*fSetScrollOffset)(void *, float);
   bool (*fEditField)(void *, std::string_view);
   bool (*fSelectField)(void *, std::size_t, std::size_t);
@@ -5400,6 +5401,12 @@ inline constexpr NodeOps kNodeOps{
       else
         return std::nullopt;
     },
+    +[](void *n) -> float {
+      if constexpr (requires(const T &node) { { node.current() } -> std::convertible_to<float>; node.extent(); })
+        return nodeAs<T>(n).extent();
+      else
+        return 0.0f;
+    },
     +[](void *n, float offset) {
       if constexpr (requires(T &node) { node.setCurrent(offset); node.extent(); })
         nodeAs<T>(n).setCurrent(offset);
@@ -5556,6 +5563,7 @@ public:
   [[nodiscard]] Semantics semantics() const { return fOps->fSemantics(fNode); }
   [[nodiscard]] Look look() const { return fOps->fLook(fNode); }
   [[nodiscard]] std::optional<float> scrollOffset() const { return fOps->fScrollOffset(fNode); }
+  [[nodiscard]] float scrollExtent() const { return fOps->fScrollExtent(fNode); }
   void setScrollOffset(float offset) { fOps->fSetScrollOffset(fNode, offset); }
   bool editField(std::string_view value) { return fOps->fEditField(fNode, value); }
   bool selectField(std::size_t anchor, std::size_t caret) { return fOps->fSelectField(fNode, anchor, caret); }

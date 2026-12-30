@@ -688,6 +688,8 @@ struct words {
   // does not fit, as CSS's text); cut with an ellipsis where it runs out.
   std::optional<bool> wrapped;
   bool elided = false;
+  // All of it in the monospace face (a block of code), not only a run of it.
+  bool monospace = false;
 };
 struct scrolled {};
 // Painted by the node itself (a widget, an icon, a picture): to an engine,
