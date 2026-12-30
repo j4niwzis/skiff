@@ -4626,6 +4626,7 @@ void collectSemantics(N &child, std::vector<Semantics> &out, int parent,
   if (!state.fVisible || state.fAlpha <= 0.001f) {
     return;
   }
+  const std::size_t first = out.size();
   Semantics own = child.semantics();
   int childParent = parent;
   if (hasRole(own.fRole) || !own.fLabel.empty()) {
@@ -4641,6 +4642,12 @@ void collectSemantics(N &child, std::vector<Semantics> &out, int parent,
   eachChild(child, [&](auto &each) {
     walk::collectSemantics(each, out, childParent, focused);
   });
+  // Where they are seen: what a scroll view holds is laid out in place and
+  // drawn moved by it. Said where laid out, every row of a list scrolled was
+  // told of off the screen, and what was pressed by it was another.
+  if (state.fShiftX != 0.0f || state.fShiftY != 0.0f)
+    for (Semantics &said : out | std::views::drop(first))
+      said.fBounds.offset(state.fShiftX, state.fShiftY);
 }
 
 template <class N> void collectFocusable(N &child, std::vector<NodeId> &out) {

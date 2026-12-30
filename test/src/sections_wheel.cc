@@ -88,6 +88,31 @@ wheeled wheel_down(float reckoned) {
   return out;
 }
 
+// What is drawn moved -- as a scroll view moves what it holds -- is told of
+// where it is seen, and all in it.
+struct Labelled : scene::Node {
+  Labelled() { this->apply({.width = 100.0f, .height = 40.0f}); }
+  [[nodiscard]] scene::Semantics semantics() const {
+    scene::Semantics out;
+    out.fLabel = "row";
+    return out;
+  }
+};
+TEST(SectionsWheel, WhatIsDrawnMovedIsToldOfWhereItIsSeen) {
+  scene::Scene tree(column(vbox(0.0f, {.fill = true}), Labelled()));
+  const auto viewport = skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 400.0f);
+  tree.layoutIfNeeded(viewport);
+  const auto top = [&] {
+    const auto said = tree.semanticsTree();
+    const auto row = std::ranges::find(said, "row", &scene::Semantics::fLabel);
+    return row == said.end() ? -1.0f : row->fBounds.fTop;
+  };
+  EXPECT_FLOAT_EQ(top(), 0.0f);
+  scene::forEachNode<Labelled>(tree.root(), [](Labelled &one) { one.apply({.shiftY = 60.0f}); });
+  tree.layoutIfNeeded(viewport);
+  EXPECT_FLOAT_EQ(top(), 60.0f);
+}
+
 TEST(SectionsWheel, AWheelDownGoesDownThroughSectionsReckonedShort) {
   const wheeled got = wheel_down(100.0f);
   std::println("reckoned 100 of 200: at {} after 120 notches, the content in view went up by {} at most", got.last, -got.lowest_step);
