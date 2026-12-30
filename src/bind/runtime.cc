@@ -197,17 +197,19 @@ struct HandlerEntry {
   // (handlers or the Local, the event, where, what is answered)
   void (*fTake)(void *, const void *, const Here &, Answers &);
 };
-template <class E, class T> void scopeTakes(void *n, const void *e, const Here &here, Answers &out) {
-  const auto &handlers = detail::asScoped(*static_cast<T *>(n)).fHandlers;
+// (S: the scope of T's whose handlers they are -- it may be several.)
+template <class E, class T, class S> void scopeTakes(void *n, const void *e, const Here &here, Answers &out) {
+  const S &scope = *static_cast<T *>(n);
+  const auto &handlers = scope.fHandlers;
   const E &event = *static_cast<const E *>(e);
   if constexpr (requires { handlers.on(event, here); })
     answers::add(out, handlers.on(event, here));
   else
     answers::add(out, handlers.on(event));
 }
-template <class T, class Events> struct ScopeHandlers;
-template <class T, class... E> struct ScopeHandlers<T, model::Types<E...>> {
-  static constexpr std::array<HandlerEntry, sizeof...(E)> kEntries{HandlerEntry{mrt::keyOf<E>(), &scopeTakes<E, T>}...};
+template <class T, class S, class Events> struct ScopeHandlers;
+template <class T, class S, class... E> struct ScopeHandlers<T, S, model::Types<E...>> {
+  static constexpr std::array<HandlerEntry, sizeof...(E)> kEntries{HandlerEntry{mrt::keyOf<E>(), &scopeTakes<E, T, S>}...};
 };
 template <class E, class T> void localTakes(void *n, const void *e, const Here &, Answers &out) {
   auto &local = detail::asLocal(*static_cast<T *>(n));
@@ -258,7 +260,8 @@ struct BoundPart {
   bool &(*fIsGone)(void *);
 };
 // A scope: the part it is a scope of, the keys of the way there, what it
-// last saw.
+// last saw -- and the scope right inside it on the same node, where it holds
+// one: state<A>(..., state<B>(...)) is one node, a scope of A and of B.
 struct ScopedPart {
   const HandlerEntry *fOn;
   std::size_t fOnCount;
@@ -268,6 +271,7 @@ struct ScopedPart {
   std::uint64_t &(*fEpoch)(void *);
   bool &(*fShown)(void *);
   bool &(*fBeyond)(void *);
+  const ScopedPart *fInner;
 };
 // A Local: its state's model, and whether nothing outside it is seen from
 // within.
@@ -378,27 +382,36 @@ constexpr const BoundPart *boundWithin() {
   return &BoundOf<T, true>::kPart;
 }
 
-template <class T> struct ScopedOf {
-  using S = std::remove_reference_t<decltype(detail::asScoped(std::declval<T &>()))>;
+// The scope of a node's -- S of T, its outermost, then each right inside the
+// one before, as the static walks peel them.
+template <class T, class S> struct ScopedOf {
   using Within = decltype(detail::scopeOfOf(std::declval<S &>()));
   using H = decltype(detail::handlersOf(std::declval<S &>()));
-  using On = ScopeHandlers<T, takes::OnEvents<H, Here>>;
+  using On = ScopeHandlers<T, S, takes::OnEvents<H, Here>>;
+  using Content = std::remove_reference_t<decltype(detail::scopedContentOf(std::declval<S &>()))>;
+  static S &of(void *n) { return *static_cast<T *>(n); }
+  static constexpr const ScopedPart *inner() {
+    if constexpr (IsScoped<Content>)
+      return &ScopedOf<T, std::remove_reference_t<decltype(detail::asScoped(std::declval<Content &>()))>>::kPart;
+    else
+      return nullptr;
+  }
   static constexpr ScopedPart kPart{
       On::kEntries.data(), On::kEntries.size(),
       mrt::wantOf<Within>(),
       +[](void *n) {
-        return std::apply([](const auto &...keys) { return std::vector<mrt::AnyKey>{mrt::AnyKey(keys)...}; },
-                          detail::asScoped(*static_cast<T *>(n)).fKeys);
+        return std::apply([](const auto &...keys) { return std::vector<mrt::AnyKey>{mrt::AnyKey(keys)...}; }, of(n).fKeys);
       },
-      +[](void *n) -> model::Revision & { return detail::asScoped(*static_cast<T *>(n)).fSeen; },
-      +[](void *n) -> std::uint64_t & { return detail::asScoped(*static_cast<T *>(n)).fEpoch; },
-      +[](void *n) -> bool & { return detail::asScoped(*static_cast<T *>(n)).fShown; },
-      +[](void *n) -> bool & { return detail::asScoped(*static_cast<T *>(n)).fReadsBeyond; }};
+      +[](void *n) -> model::Revision & { return of(n).fSeen; },
+      +[](void *n) -> std::uint64_t & { return of(n).fEpoch; },
+      +[](void *n) -> bool & { return of(n).fShown; },
+      +[](void *n) -> bool & { return of(n).fReadsBeyond; },
+      inner()};
 };
 template <class T>
   requires IsScoped<T>
 constexpr const ScopedPart *scoped() {
-  return &ScopedOf<T>::kPart;
+  return &ScopedOf<T, std::remove_reference_t<decltype(detail::asScoped(std::declval<T &>()))>>::kPart;
 }
 
 template <class T> struct LocalOf {
@@ -809,20 +822,22 @@ private:
       bool *was;
       ~Restore() { at = was; }
     } restore{fBeyond, beyondWas};
-    if (table->fScoped != nullptr && owns(table->fScoped->fWithin) &&
-        scopeLeads(fModel, here, table->fScoped->fWithin, table->fScoped->fKeys(node.node()).size())) {
-      inner = below(here, table->fScoped->fWithin, table->fScoped->fKeys(node.node()));
+    for (const ScopedPart *scope = table->fScoped; scope != nullptr; scope = scope->fInner) {
+      const mrt::Place &from = inner ? *inner : here;
+      if (!owns(scope->fWithin) || !scopeLeads(fModel, from, scope->fWithin, scope->fKeys(node.node()).size()))
+        continue;
+      inner = below(from, scope->fWithin, scope->fKeys(node.node()));
       if (!inner)
         return;
       if (tracing())
         std::println(std::cerr, "[bind] scope {} entered", node.kind().name);
-      bool &beyond = table->fScoped->fBeyond(node.node());
+      bool &beyond = scope->fBeyond(node.node());
       if (fChanged == nullptr) {
         const auto seen = fModel.look(*inner);
         const model::Revision now = seen ? seen.fRevision : fModel.revision();
-        auto &shown = table->fScoped->fShown(node.node());
-        auto &was = table->fScoped->fSeen(node.node());
-        auto &epoch = table->fScoped->fEpoch(node.node());
+        auto &shown = scope->fShown(node.node());
+        auto &was = scope->fSeen(node.node());
+        auto &epoch = scope->fEpoch(node.node());
         if (shown && was == now && epoch == localEpoch() && !beyond)
           return;
         shown = true;
@@ -1099,23 +1114,26 @@ private:
                const End &end) {
     const auto *table = static_cast<const Table *>(node.bindTable());
     std::optional<mrt::Place> inner;
-    std::optional<PressFrame> scope;
+    std::list<PressFrame> scopes;  // each points to the one before: kept where it is
     // A scope this model holds the part of another way than its keys lead
     // -- another model's scope: the press below it is not this model's to
     // make (passed, for the model the scope is of), not made in the part
     // this one holds.
-    if (table != nullptr && table->fScoped != nullptr && owns(table->fScoped->fWithin) &&
-        !scopeLeads(fModel, here, table->fScoped->fWithin, table->fScoped->fKeys(node.node()).size()))
-      return;
-    if (table != nullptr && table->fScoped != nullptr && owns(table->fScoped->fWithin)) {
-      inner = below(here, table->fScoped->fWithin, table->fScoped->fKeys(node.node()));
+    for (const ScopedPart *scope = table != nullptr ? table->fScoped : nullptr; scope != nullptr; scope = scope->fInner) {
+      if (!owns(scope->fWithin))
+        continue;
+      const mrt::Place &from = inner ? *inner : here;
+      if (!scopeLeads(fModel, from, scope->fWithin, scope->fKeys(node.node()).size()))
+        return;
+      inner = below(from, scope->fWithin, scope->fKeys(node.node()));
       if (!inner)
         return;
       // (Its handlers reached through the node, which holds them.)
-      scope.emplace(PressFrame{ScopeAt{*inner, {table->fScoped->fOn, table->fScoped->fOnCount}, node.node()}, frames});
+      const PressFrame *outer = scopes.empty() ? frames : &scopes.back();
+      scopes.push_back(PressFrame{ScopeAt{*inner, {scope->fOn, scope->fOnCount}, node.node()}, outer});
     }
     const mrt::Place &place = inner ? *inner : here;
-    const PressFrame *around = scope ? &*scope : frames;
+    const PressFrame *around = scopes.empty() ? frames : &scopes.back();
     std::optional<PressFrame> local;
     if (table != nullptr && table->fLocal != nullptr) {
       local.emplace(PressFrame{LocalAt{table->fLocal->fModel(node.node()), {table->fLocal->fOn, table->fLocal->fOnCount},
