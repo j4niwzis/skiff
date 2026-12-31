@@ -901,6 +901,30 @@ struct SceneScroll {
 
 } // namespace detail
 
+// A pointer held down on a page: where it is in the scene is where it came
+// down there, moved as it moves on the page -- not where it is in the element
+// it came down on, which what it pressed may have hidden or moved meanwhile.
+// An info opened as a finger came down hid the button under it, whose corner
+// was then the page's own: the lift was told a window's width away, a swipe
+// back, and the info was closed as it opened.
+class HeldPointer {
+public:
+  void down(skia::SkPoint scene, skia::SkPoint page) { fFrom = From{scene, page}; }
+  void letGo() { fFrom.reset(); }
+  // Where it is in the scene, by where it is on the page; none, not held.
+  [[nodiscard]] std::optional<skia::SkPoint> at(skia::SkPoint page) const {
+    return fFrom.transform([&](const From &from) {
+      return skia::SkPoint::Make(from.scene.fX + page.fX - from.page.fX, from.scene.fY + page.fY - from.page.fY);
+    });
+  }
+
+private:
+  struct From {
+    skia::SkPoint scene, page;
+  };
+  std::optional<From> fFrom;
+};
+
 // A scene's tree, mirrored: one element per node, kept by the node's id,
 // written again only where what it is changed, made where new, dropped where
 // gone. Whatever drives the program refreshes its bindings, then sync()s.

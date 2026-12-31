@@ -995,6 +995,19 @@ TEST(Mirror, APainterKnowsTheScreensPixels) {
   dom::reset();
 }
 
+TEST(Mirror, AHeldPointerIsWhereItMovedToWhateverBecameOfWhatItPressed) {
+  mirror::HeldPointer held;
+  EXPECT_FALSE(held.at(skia::SkPoint::Make(10.0f, 10.0f)).has_value());
+  // Down on a button, drawn where a list is scrolled to; lifted a little aside.
+  held.down(skia::SkPoint::Make(356.0f, 428.0f), skia::SkPoint::Make(356.0f, 28.0f));
+  const auto lifted = held.at(skia::SkPoint::Make(350.0f, 34.0f));
+  ASSERT_TRUE(lifted.has_value());
+  EXPECT_FLOAT_EQ(lifted->fX, 350.0f);
+  EXPECT_FLOAT_EQ(lifted->fY, 434.0f);
+  held.letGo();
+  EXPECT_FALSE(held.at(skia::SkPoint::Make(350.0f, 34.0f)).has_value());
+}
+
 TEST(Mirror, AMostWidthIsNoWiderThanWhatHoldsIt) {
   scene::State bubble;
   bubble.apply({.autoSize = scene::axes::kBoth, .maxWidth = 502.0f});
