@@ -1229,7 +1229,13 @@ template <class E, class N> struct OnClick : N {
   std::string fLabel;
   OnClick(E event, N node, std::string label = {})
       : N(std::move(node)), fEvent(std::move(event)), fLabel(std::move(label)) {
-    if (!fLabel.empty()) this->fState.setCursor(scene::cursor::hand{});
+    // A button's hand -- or what its content says: this node itself, or, held
+    // in it outside a release build, one of its own, which the pointer does
+    // not reach.
+    if (!fLabel.empty()) {
+      const scene::State &content = state_of(static_cast<const N &>(*this));
+      this->fState.setCursor(content.saysCursor() ? content.cursorShape() : scene::Cursor(scene::cursor::hand{}));
+    }
   }
   bool onClick(float, float) {
     scene::pressLater(this->fState);

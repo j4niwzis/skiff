@@ -1317,7 +1317,7 @@ public:
   // where the node is next laid out -- what it is, and the view it is in --
   // not where the spec is applied, which knows neither.
   std::string_view fSizingConflict;
-  Cursor fCursor = cursor::arrow{};
+  std::optional<Cursor> fCursor;  // none said: that of what it is in
   float fCornerRadius = 0.0f;
   std::optional<Corners> fCorners;
   std::optional<Tail> fTail;
@@ -1454,9 +1454,11 @@ public:
     this->invalidateLayout();
   }
   // The pointer's shape over this node, and over those below it that say
-  // nothing of their own.
+  // nothing of their own. An arrow said is a shape as any other: what is in
+  // a button and says it has the arrow, not the button's hand.
   void setCursor(Cursor shape) { fCursor = shape; }
-  [[nodiscard]] const Cursor &cursorShape() const noexcept { return fCursor; }
+  [[nodiscard]] bool saysCursor() const noexcept { return fCursor.has_value(); }
+  [[nodiscard]] Cursor cursorShape() const { return fCursor.value_or(Cursor(cursor::arrow{})); }
   void setMasking(bool masking) {
     if (masking == fMasking) {
       return;
@@ -4307,11 +4309,7 @@ template <class N> std::optional<Cursor> cursorOnPath(N &child, const Path &path
   if (below) {
     return below;
   }
-  const Cursor &own = stateOf(child).fCursor;
-  if (!isArrow(own)) {
-    return own;
-  }
-  return std::nullopt;
+  return stateOf(child).fCursor;
 }
 
 template <class N> NodeId idAt(N &child, const Path &path, std::size_t at) {
@@ -4561,7 +4559,7 @@ template <class N> std::optional<NodeInfo> info(N &child, NodeId id) {
   if (state.fId == id) {
     const Semantics said = child.semantics();
     return NodeInfo{child.focusable(), state.fDisabled, state.fVisible,
-                    isTextBox(said.fRole), state.fCursor, state.fDrawnBounds, textKindOf(said.fRole)};
+                    isTextBox(said.fRole), state.cursorShape(), state.fDrawnBounds, textKindOf(said.fRole)};
   }
   std::optional<NodeInfo> found;
   if (const NodeId next = work::childToward(state.fId, id); next != 0) {

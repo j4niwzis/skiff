@@ -113,6 +113,21 @@ TEST(SectionsWheel, WhatIsDrawnMovedIsToldOfWhereItIsSeen) {
   EXPECT_FLOAT_EQ(top(), 60.0f);
 }
 
+// A button has the hand -- not one whose content says the arrow: a chat's
+// row, pressed as a button is, with the arrow over it in either build.
+struct PressedRow {};
+TEST(SectionsWheel, AButtonsContentMaySayItsOwnCursor) {
+  const auto over = [](auto content) {
+    scene::Scene tree(column(vbox(0.0f, {.fill = true}), onClick(PressedRow{}, std::move(content), "Row")));
+    tree.layoutIfNeeded(skia::SkRect::MakeXYWH(0.0f, 0.0f, 300.0f, 400.0f));
+    (void)tree.dispatchPointer(scene::pointer::move{20.0f, 20.0f});
+    return tree.cursor().index();
+  };
+  const auto content = [] { return row(hbox(0.0f, {.fillX = true, .height = 40.0f}), nodes::Text("row", 13.0f, 0)); };
+  EXPECT_EQ(over(content()), scene::Cursor(scene::cursor::hand{}).index());
+  EXPECT_EQ(over(with_cursor(scene::cursor::arrow{}, content())), scene::Cursor(scene::cursor::arrow{}).index());
+}
+
 TEST(SectionsWheel, AWheelDownGoesDownThroughSectionsReckonedShort) {
   const wheeled got = wheel_down(100.0f);
   std::println("reckoned 100 of 200: at {} after 120 notches, the content in view went up by {} at most", got.last, -got.lowest_step);

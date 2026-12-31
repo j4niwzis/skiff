@@ -463,7 +463,11 @@ public:
     fState.fAutoSizeAxes = isRoot ? scene::Axes{} : fromWireAxes(w.autoSize);
     fState.fGrowAxes = fromWireAxes(w.grow);
     fState.fShrinkAxes = fromWireAxes(w.shrink);
-    fState.fCursor = fromWireCursor(w.cursor.value);
+    // (The arrow of one that says none comes as an arrow: none said here too.)
+    if (const scene::Cursor shape = fromWireCursor(w.cursor.value); scene::isArrow(shape))
+      fState.fCursor.reset();
+    else
+      fState.fCursor = shape;
 
     fState.fWidth = isRoot ? 1.0f : w.width;
     fState.fHeight = isRoot ? 1.0f : w.height;
