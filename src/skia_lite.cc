@@ -1017,16 +1017,31 @@ public:
   }
   void drawLine(SkPoint a, SkPoint b, const SkPaint &p) { drawLine(a.fX, a.fY, b.fX, b.fY, p); }
   void drawPath(const SkPath &path, const SkPaint &p) { shape(path.said(), p); }
-  void drawImage(const SkImage *, float, float) {}
-  void drawImage(const SkImage *, float, float, const SkSamplingOptions &, const SkPaint * = nullptr) {}
-  void drawImage(const Sp<SkImage> &, float, float) {}
-  void drawImage(const Sp<SkImage> &, float, float, const SkSamplingOptions &, const SkPaint * = nullptr) {}
-  void drawImageRect(const SkImage *, const SkRect &, const SkSamplingOptions &, const SkPaint * = nullptr) {}
-  void drawImageRect(const Sp<SkImage> &, const SkRect &, const SkSamplingOptions &, const SkPaint * = nullptr) {}
-  void drawImageRect(const SkImage *, const SkRect &, const SkRect &, const SkSamplingOptions &, const SkPaint *,
-                     SrcRectConstraint) {}
-  void drawImageRect(const Sp<SkImage> &, const SkRect &, const SkRect &, const SkSamplingOptions &, const SkPaint *,
-                     SrcRectConstraint) {}
+  void drawImage(const SkImage *image, float x, float y) { this->drawImage(image, x, y, {}); }
+  void drawImage(const SkImage *image, float x, float y, const SkSamplingOptions &how, const SkPaint *paint = nullptr) {
+    if (image != nullptr)
+      this->drawImageRect(image, SkRect::MakeXYWH(x, y, static_cast<float>(image->width()), static_cast<float>(image->height())), how, paint);
+  }
+  void drawImage(const Sp<SkImage> &image, float x, float y) { this->drawImage(image.get(), x, y, {}); }
+  void drawImage(const Sp<SkImage> &image, float x, float y, const SkSamplingOptions &how, const SkPaint *paint = nullptr) {
+    this->drawImage(image.get(), x, y, how, paint);
+  }
+  void drawImageRect(const SkImage *image, const SkRect &to, const SkSamplingOptions &, const SkPaint *paint = nullptr) {
+    if (image != nullptr)
+      this->pictureInto(image->pixels(), SkRect::MakeIWH(image->width(), image->height()), to, paint);
+  }
+  void drawImageRect(const Sp<SkImage> &image, const SkRect &to, const SkSamplingOptions &how, const SkPaint *paint = nullptr) {
+    this->drawImageRect(image.get(), to, how, paint);
+  }
+  void drawImageRect(const SkImage *image, const SkRect &from, const SkRect &to, const SkSamplingOptions &, const SkPaint *paint,
+                     SrcRectConstraint) {
+    if (image != nullptr)
+      this->pictureInto(image->pixels(), from, to, paint);
+  }
+  void drawImageRect(const Sp<SkImage> &image, const SkRect &from, const SkRect &to, const SkSamplingOptions &how, const SkPaint *paint,
+                     SrcRectConstraint keep) {
+    this->drawImageRect(image.get(), from, to, how, paint, keep);
+  }
   // What a picture kept, drawn again here: through this canvas's matrix, and
   // the matrix and the paint's alpha given.
   void drawPicture(const SkPicture *picture, const SkMatrix *matrix, const SkPaint *paint) {
@@ -1055,6 +1070,54 @@ public:
   void drawTextBlob(const Sp<SkTextBlob> &, float, float, const SkPaint &) {}
 
 private:
+  // A picture into the pixels this canvas has, where it has any (a surface):
+  // each of theirs the average of what falls on it, over what is there. A
+  // picture made smaller once and kept -- a face at its size in a chat -- is
+  // drawn so; with nothing drawn, the copy shown was blank.
+  void pictureInto(const Pixels &image, const SkRect &from, const SkRect &to, const SkPaint *paint) {
+    const float alpha = paint != nullptr ? paint->getAlphaf() : 1.0f;
+    if (fTarget == nullptr || image.colours.empty() || from.isEmpty() || to.isEmpty() || alpha <= 0.0f)
+      return;
+    const SkRect whole = top().matrix.mapRect(to);
+    SkRect seen = whole;
+    if (whole.isEmpty() || !seen.intersect(top().clip) ||
+        !seen.intersect(SkRect::MakeIWH(fTarget->width, fTarget->height)))
+      return;
+    const float across = from.width() / whole.width(), down = from.height() / whole.height();
+    const auto channel = [](SkColor colour, unsigned from_bit) { return (colour >> from_bit) & 0xFFu; };
+    // The share of [first, last) that the pixel at `at` covers.
+    const auto share = [](float first, float last, int at) {
+      return std::max(0.0f, std::min(last, static_cast<float>(at + 1)) - std::max(first, static_cast<float>(at)));
+    };
+    for (int y = static_cast<int>(std::floor(seen.fTop + 0.5f)); y < static_cast<int>(std::floor(seen.fBottom + 0.5f)); ++y)
+      for (int x = static_cast<int>(std::floor(seen.fLeft + 0.5f)); x < static_cast<int>(std::floor(seen.fRight + 0.5f)); ++x) {
+        const float left = from.fLeft + (static_cast<float>(x) - whole.fLeft) * across, right = left + across;
+        const float above = from.fTop + (static_cast<float>(y) - whole.fTop) * down, below = above + down;
+        std::array<float, 4> sum{};  // alpha, then the colours by it
+        float weight = 0.0f;
+        for (int v = std::max(0, static_cast<int>(std::floor(above))); v < std::min(image.height, static_cast<int>(std::ceil(below))); ++v)
+          for (int u = std::max(0, static_cast<int>(std::floor(left))); u < std::min(image.width, static_cast<int>(std::ceil(right))); ++u) {
+            const float part = share(left, right, u) * share(above, below, v);
+            const SkColor colour = image.at(u, v);
+            const float opaque = static_cast<float>(channel(colour, 24)) / 255.0f * part;
+            sum[0] += opaque;
+            sum[1] += static_cast<float>(channel(colour, 16)) * opaque;
+            sum[2] += static_cast<float>(channel(colour, 8)) * opaque;
+            sum[3] += static_cast<float>(channel(colour, 0)) * opaque;
+            weight += part;
+          }
+        if (weight <= 0.0f || sum[0] <= 0.0f)
+          continue;
+        const float over = sum[0] / weight * alpha;
+        SkColor &under = fTarget->colours[static_cast<std::size_t>(y) * static_cast<std::size_t>(fTarget->width) + static_cast<std::size_t>(x)];
+        const float kept = static_cast<float>(channel(under, 24)) / 255.0f * (1.0f - over), all = over + kept;
+        const auto mixed = [&](float of, unsigned was) {
+          return static_cast<unsigned>(std::lround((of / sum[0] * over + static_cast<float>(was) * kept) / all));
+        };
+        under = colorSetARGB(static_cast<unsigned>(std::lround(all * 255.0f)), mixed(sum[1], channel(under, 16)),
+                             mixed(sum[2], channel(under, 8)), mixed(sum[3], channel(under, 0)));
+      }
+  }
   static constexpr SkRect kUnbounded{-1.0e9f, -1.0e9f, 1.0e9f, 1.0e9f};
   struct Level {
     SkMatrix matrix;
