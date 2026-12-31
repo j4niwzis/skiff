@@ -344,6 +344,20 @@ TEST(Mirror, ALongLineIsBrokenInItsRoom) {
   EXPECT_FALSE(html.contains("max-content")) << html;
 }
 
+// A text that says nothing of being broken -- a message's time -- keeps its
+// words whole, however little room there is beside it.
+TEST(Mirror, ATextNotToldToBreakKeepsItsWords) {
+  dom::reset();
+  scene::Scene tree(c::column(c::vbox(0.0f, {.width = 100.0f, .autoSize = scene::axes::kY}), nodes::Text("08:03", 11.0f, 0xff000000u)));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 400.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("width:max-content;")) << html;
+  EXPECT_TRUE(html.contains("overflow-wrap:break-word;")) << html;
+  EXPECT_FALSE(html.contains("anywhere")) << html;
+}
+
 // The root the whole page, whatever it is: a column, or a wrapper over held
 // content (a debug build's root), whose element is the wrapper's.
 TEST(Mirror, TheRootIsTheWholePage) {
@@ -380,10 +394,50 @@ struct Face : scene::Node {
     const std::vector<std::uint8_t> red(4 * 4 * 4, 0xff);
     fPicture = skia::imageFromRGBA(4, 4, red.data());
   }
+  bool fAway = false;
   template <class P> void drawSelf(P &p, float alpha) {
-    p.imageThrough(skia::SkRRect::MakeRectXY(fState.fBounds, 20.0f, 20.0f), fPicture.get(), fState.fBounds, alpha);
+    if (!fAway)
+      p.imageThrough(skia::SkRRect::MakeRectXY(fState.fBounds, 20.0f, 20.0f), fPicture.get(), fState.fBounds, alpha);
   }
 };
+
+// A picture made smaller, as a face is once for its size in a chat: its
+// colours kept, not an empty copy (what the page showed, without Skia).
+TEST(Mirror, APictureMadeSmallerIsNotBlank) {
+  // The left half blue, the right half grey, opaque.
+  const auto pixels = std::views::iota(0, 8 * 8) | std::views::transform([](int at) {
+    return at % 8 < 4 ? std::array<std::uint8_t, 4>{60, 130, 210, 255} : std::array<std::uint8_t, 4>{240, 240, 240, 255};
+  }) | std::views::join | std::ranges::to<std::vector<std::uint8_t>>();
+  const auto image = skia::imageFromRGBA(8, 8, pixels.data());
+  const auto surface = skia::Raster(skia::SkImageInfo::MakeN32Premul(4, 4));
+  ASSERT_TRUE(surface);
+  surface->getCanvas()->scale(0.5f, 0.5f);
+  surface->getCanvas()->drawImageRect(image, skia::SkRect::MakeWH(8.0f, 8.0f), skia::SkSamplingOptions());
+  const auto smaller = skia::rgbaPixels(*surface->makeImageSnapshot());
+  ASSERT_EQ(smaller.size(), 4u * 4u * 4u);
+  EXPECT_EQ((std::array{smaller[0], smaller[1], smaller[2], smaller[3]}), (std::array<std::uint8_t, 4>{60, 130, 210, 255}));
+  EXPECT_EQ((std::array{smaller[12], smaller[13], smaller[14], smaller[15]}), (std::array<std::uint8_t, 4>{240, 240, 240, 255}));
+}
+
+// Its element gone and made anew, the same picture is given to the new one:
+// a face out of view and back was blank.
+TEST(Mirror, APictureBackIsGivenAgain) {
+  dom::reset();
+  scene::Scene tree(Face{});
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+  mirror::Mirror shown;
+  const auto written = [&] {
+    shown.sync(tree.root());
+    return dom::dump(dom::root());
+  };
+  EXPECT_TRUE(written().contains("data-skiff-pixels="));
+  tree.root().fAway = true;
+  EXPECT_FALSE(written().contains("<img"));
+  tree.root().fAway = false;
+  const std::string html = written();
+  EXPECT_TRUE(html.contains("<img")) << html;
+  EXPECT_TRUE(html.contains("data-skiff-pixels=")) << html;
+}
 
 TEST(Mirror, APictureIsAnImg) {
   dom::reset();

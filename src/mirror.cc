@@ -986,8 +986,8 @@ private:
     std::optional<float> engine;
     // Where skiff laid the node out, as last written.
     skia::SkRect bounds = skia::SkRect::MakeEmpty();
-    // The pictures given, by part: the key of each.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> pictures;
+    // The pictures given, by the element each was given to: its key.
+    std::vector<std::pair<dom::Handle, std::uint32_t>> pictures;
     std::uint64_t seen = 0;
   };
 
@@ -1105,12 +1105,20 @@ private:
                                 // is in too, and no box round it held it: a
                                 // block of code ran out of its bubble, past the
                                 // window's edge.
-                                const bool breaks = !words.elided && words.wrapped != std::optional(false);
+                                // Only one told to be broken: one that says
+                                // nothing is broken where it does not fit, its
+                                // words whole -- a message's time, placed beside
+                                // its last line in what room was left, was
+                                // broken at every digit.
+                                const bool breaks = !words.elided && words.wrapped == std::optional(true);
                                 if (!state.fRelativeSizeAxes.has<scene::axis::x>() && !state.fGrowAxes.has<scene::axis::x>()) {
                                   now.style(breaks ? css::width{css::fit_content{}} : css::width{css::max_content{}});
                                   now.style(state.fMaxWidth > 0.0f ? css::max_width{css::pixels{state.fMaxWidth}} : css::max_width{css::percent{100}});
                                 }
-                                if (breaks) now.style(css::overflow_wrap{css::anywhere{}});
+                                if (breaks)
+                                  now.style(css::overflow_wrap{css::anywhere{}});
+                                else if (!words.elided && !words.wrapped)
+                                  now.style(css::overflow_wrap{css::break_word{}});
                               }, [](const auto &) {}}, look);
     // Scene masking clips the viewport, but overflow:hidden also disables
     // the engine's own scrolling. A scrolling look owns its overflow.
@@ -1195,16 +1203,21 @@ private:
     shown.inner = std::move(kept);
     for (const auto &[part, h] : shown.inner) fNodeOf.insert_or_assign(h, state.fId);
     // Its pictures' pixels, given to the elements they are shown in -- again
-    // only where the picture there is another.
+    // only where the picture there is another, or the element is: one gone and
+    // made anew for the same picture has none. Kept by part, a face that went
+    // out of view and came back stayed blank.
+    std::erase_if(shown.pictures, [&](const auto &given) {
+      return !std::ranges::contains(shown.inner, given.first, &std::pair<skiff::web::Part, dom::Handle>::second);
+    });
     for (const auto &[part, image] : pictures) {
       const auto element = std::ranges::find(shown.inner, skiff::web::Part{part}, &std::pair<skiff::web::Part, dom::Handle>::first);
       if (element == shown.inner.end()) continue;
       const std::uint32_t key = image->uniqueID();
-      const auto given = std::ranges::find(shown.pictures, part, &std::pair<std::uint32_t, std::uint32_t>::first);
+      const auto given = std::ranges::find(shown.pictures, element->second, &std::pair<dom::Handle, std::uint32_t>::first);
       if (given != shown.pictures.end() && given->second == key) continue;
       dom::picture(element->second, skia::rgbaPixels(*image), image->width(), image->height(), std::to_string(key));
       if (given != shown.pictures.end()) given->second = key;
-      else shown.pictures.emplace_back(part, key);
+      else shown.pictures.emplace_back(element->second, key);
     }
     shown.markup = std::move(now);
     const dom::Handle handle = shown.handle;
