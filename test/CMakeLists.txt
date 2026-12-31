@@ -85,6 +85,10 @@ add_executable(skiffClickTests ${CMAKE_CURRENT_SOURCE_DIR}/src/click.cc)
 target_link_libraries(skiffClickTests PRIVATE gtest gtest_main skiff::skiff)
 set_target_properties(skiffClickTests PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
 add_test(NAME skiffClickTests COMMAND skiffClickTests)
+add_executable(skiffScopeTests ${CMAKE_CURRENT_SOURCE_DIR}/src/scopes.cc)
+target_link_libraries(skiffScopeTests PRIVATE gtest gtest_main skiff::skiff)
+set_target_properties(skiffScopeTests PROPERTIES CXX_STANDARD 23 CXX_SCAN_FOR_MODULES ON)
+add_test(NAME skiffScopeTests COMMAND skiffScopeTests)
 
 # A scroll view drawn into a plane of the host's (scene::layerHost), and
 # into the window without one: on its own, quick to build and run.
