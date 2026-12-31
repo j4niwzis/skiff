@@ -71,6 +71,11 @@ void canvasText(Handle canvas, float x, float y, float size, Colour colour, std:
 // and the key it is known by: given where the document takes pixels (an
 // engine's, Blitz's); kept as the key alone elsewhere.
 void picture(Handle element, const std::vector<std::uint8_t> &rgba, int width, int height, std::string_view key);
+// How many of the screen's pixels one of the page's is: what a picture made
+// for its box -- a wallpaper -- is made at. 1 where nothing says.
+[[nodiscard]] float pixelRatio();
+// And said by a test, of a page with no browser: a browser knows its own.
+void setPixelRatio(float ratio);
 // Scrolled to an offset along its way, or -- below zero -- to its end.
 void scrollTo(Handle element, float offset);
 

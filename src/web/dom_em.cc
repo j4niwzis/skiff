@@ -220,6 +220,7 @@ EM_JS(void, skiffDomPicture, (int h, const unsigned char *p, int len, int width,
     if (was) URL.revokeObjectURL(was);
   });
 });
+EM_JS(float, skiffDomPixelRatio, (), { return window.devicePixelRatio || 1; });
 EM_JS(void, skiffDomScrollTo, (int h, float offset), {
   const el = Module.skiffDom.els[h];
   const horizontal = getComputedStyle(el).flexDirection === 'row';
@@ -370,6 +371,8 @@ void picture(Handle h, const std::vector<std::uint8_t> &rgba, int width, int hei
   if (width > 0 && height > 0 && rgba.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u)
     skiffDomPicture(static_cast<int>(h), rgba.data(), static_cast<int>(rgba.size()), width, height, key.data(), static_cast<int>(key.size()));
 }
+float pixelRatio() { return skiffDomPixelRatio(); }
+void setPixelRatio(float) {}
 void scrollTo(Handle h, float offset) {
   skiffDomInit();
   skiffDomScrollTo(static_cast<int>(h), offset);

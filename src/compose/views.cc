@@ -128,6 +128,7 @@ template <class Item, class Height, class N> struct VirtualRows : N {
       : N(std::move(node)), fHeight(std::move(height)), fOptions(options) {
     fOptions.step = std::max(std::size_t{1}, fOptions.step);
     this->setHoldsInView(false);
+    this->setStays(true);
   }
   void read(const std::vector<Item>& items) {
     fItems = items;

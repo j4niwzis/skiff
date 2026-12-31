@@ -340,10 +340,19 @@ void runsOf(Markup &m, const scene::look::words &words, PictureOf &&pictureOf, s
         run.attr("href", link->target);
         if (link->pill) {
           // Its plate as the text draws it: half as tall again as its
-          // letters, a pixel past them, in the link's colour at 0.18.
+          // letters, from their size above the baseline to half of it
+          // below, a pixel past them at the sides, in the link's colour at
+          // 0.18 -- and nothing under its words, a pill being no line of a
+          // link. A block of its own, for its top and bottom to be said: an
+          // inline one's plate is as tall as the font says, and stood higher
+          // than its face. (Its line is no taller for it.)
+          run.style(css::display{css::inline_block{}});
+          run.style(css::line_height{1.2f});
+          run.style(css::margin{css::sides{css::zero{}, css::zero{}, css::pixels{-words.size * 0.15f}, css::zero{}}});
+          run.style(css::text_decoration{css::none{}});
           run.style(css::background_color{css::argb{(words.linkColour & 0x00ffffffu) | 0x2e000000u}});
           run.style(css::border_radius{css::sides{css::pixels{999}}});
-          run.style(css::padding{css::sides{css::pixels{1}, css::pixels{1}}});
+          run.style(css::padding{css::sides{css::zero{}, css::pixels{1}, css::pixels{words.size * 0.29f}, css::pixels{1}}});
           run.style(css::white_space{css::nowrap{}});
         }
       }
@@ -535,8 +544,12 @@ public:
   }
   void arc(const skia::SkRect &, float, float, float, skia::SkColor, float) const { this->lose("arc"); }
   void fillArc(const skia::SkRect &, float, float, skia::SkColor, float) const { this->lose("fillArc"); }
-  void verticalGradient(const skia::SkRect &rect, skia::SkColor top, skia::SkColor, float alpha = 1.0f) const {
-    this->plate(rect, 0.0f, top, alpha);
+  void verticalGradient(const skia::SkRect &rect, skia::SkColor top, skia::SkColor bottom, float alpha = 1.0f) const {
+    if ((unseen(top, alpha) && unseen(bottom, alpha)) || rect.isEmpty()) return;
+    this->element("div", [&](Markup &e) {
+      this->at(e, this->placed(rect));
+      e.style(css::background_image{css::linear_gradient{cssColour(top, alpha), cssColour(bottom, alpha)}});
+    });
   }
   // Pictures: an <img> where each is painted -- filling its box as a cover
   // where it fills it, cut to a rounded box where it is seen through one.
@@ -1077,6 +1090,8 @@ private:
     // Whether it is the view that scrolls, not what is round one and says how
     // far it is scrolled: a box that remembers its list's offset.
     bool scrolls = false;
+    // Whether it stays at its end, once there (look::scrolled).
+    bool follows = false;
     // The pictures given, by the element each was given to: its key.
     std::vector<std::pair<dom::Handle, std::uint32_t>> pictures;
     std::uint64_t seen = 0;
@@ -1142,6 +1157,7 @@ private:
       skia::SkFont face = font != nullptr ? *font : skia::SkFont();
       skia::SkPictureRecorder discarded;
       skia::SkCanvas *canvas = discarded.beginRecording(node.fState.fBounds);
+      canvas->scale(dom::pixelRatio(), dom::pixelRatio());  // what is made at the screen's pixels asks the canvas
       Markup drawn;
       detail::Recording recording;
       Painter p(canvas, face, drawn, node.fState.fBounds, recording);
@@ -1168,6 +1184,7 @@ private:
     skia::SkFont face = font != nullptr ? *font : skia::SkFont();
     skia::SkPictureRecorder discarded;
     skia::SkCanvas *canvas = discarded.beginRecording(node.fState.fBounds);
+    canvas->scale(dom::pixelRatio(), dom::pixelRatio());  // what is made at the screen's pixels asks the canvas
     Markup drawn;
     detail::Recording recording;
     detail::SvgPainter p(canvas, face, drawn, node.fState.fBounds, recording);
@@ -1308,6 +1325,7 @@ private:
     // What takes input in it takes them again; a view that scrolls is the
     // browser's to scroll.
     const bool scrolls = spl::visit(spl::overloaded{[](const scene::look::scrolled &) { return true; }, [](const auto &) { return false; }}, look);
+    const bool follows = spl::visit(spl::overloaded{[](const scene::look::scrolled &view) { return view.follows; }, [](const auto &) { return false; }}, look);
     if (pressable) {
       now.listen("click");
       if (!css::find<css::cursor>(now.fStyles)) now.style(css::cursor{css::pointer{}});
@@ -1329,8 +1347,9 @@ private:
     // At its end, to the engine's end: the offset skiff's own end is at
     // stopped short of it, or past it.
     shown.scrolls = scrolls;
+    shown.follows = follows;
     if (const std::optional<detail::SceneScroll> at_now = scrolls ? scrolled() : std::nullopt) {
-      const bool end = fExtentsKnown && at_now->atEnd();
+      const bool end = follows && fExtentsKnown && at_now->atEnd();
       if (std::abs(at_now->offset - shown.scrolled) > 0.5f || (end && !shown.atEnd)) {
         fScrollDue.emplace_back(shown.handle, end ? -1.0f : at_now->offset);
         shown.scrolled = at_now->offset;
@@ -1444,7 +1463,7 @@ private:
                      : left < engine.offset  ? std::max(0.0f, had.extent - left)
                                              : std::min(engine.offset, std::max(0.0f, had.extent - left));
     shown.scrolled = to;
-    shown.atEnd = engine.atEnd();
+    shown.atEnd = shown.follows && engine.atEnd();
     return std::abs(to - had.offset) > 0.5f ? std::optional(to) : std::nullopt;
   }
   template <class N, class ScrolledOf> void readIn(N &node, ScrolledOf &scrolledOf) {

@@ -579,6 +579,10 @@ inline void writeOwn(dom::Handle h, const Markup &now, const Markup &was) {
 // them.
 inline void writeInner(dom::Handle parent, const std::vector<InnerElement> &now, const std::vector<InnerElement> &was,
                        std::vector<std::pair<Part, dom::Handle>> &kept, std::vector<std::pair<Part, dom::Handle>> &made) {
+  // One made is put at the end: those kept that come after it, after it again
+  // -- a mention's face, an <img> in place of its letters as its picture came,
+  // was left behind the rest of the line.
+  bool moved = false;
   for (const InnerElement &one : now) {
     const auto before = std::ranges::find(was, one.fPart, &InnerElement::fPart);
     const auto handle = std::ranges::find(kept, one.fPart, &std::pair<Part, dom::Handle>::first);
@@ -590,9 +594,11 @@ inline void writeInner(dom::Handle parent, const std::vector<InnerElement> &now,
       h = handle->second;
       shown = &before->fMarkup;
       shownInner = &before->fMarkup.fInner;
+      if (moved) dom::append(parent, h);
     } else {
       h = dom::create(one.fTag);
       dom::append(parent, h);
+      moved = true;
     }
     made.emplace_back(one.fPart, h);
     writeOwn(h, one.fMarkup, *shown);

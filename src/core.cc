@@ -694,7 +694,11 @@ struct words {
   // window's are not, a drag on them being its view's, to scroll.
   bool selectable = false;
 };
-struct scrolled {};
+struct scrolled {
+  // At its end, it goes on being there as what it holds grows, or its box
+  // changes: a chat's messages. Else it stays where it is: a list of rooms.
+  bool follows = true;
+};
 // Painted by the node itself (a widget, an icon, a picture): to an engine,
 // what it paints, as elements of its own.
 struct drawn {};

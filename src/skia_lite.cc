@@ -856,6 +856,192 @@ struct Command {
   bool bold = false;
   SkColor colour = 0;
 };
+
+// How much of each pixel of a box a shape covers, 0 to 1: what each of its
+// lines adds to its own pixels and, summed along a row, to all right of them.
+class Coverage {
+public:
+  explicit Coverage(const SkIRect &box)
+      : fBox(box), fSums(static_cast<std::size_t>(box.width() + 2) * static_cast<std::size_t>(box.height())) {}
+  void line(SkPoint a, SkPoint b) {
+    a.offset(static_cast<float>(-fBox.fLeft), static_cast<float>(-fBox.fTop));
+    b.offset(static_cast<float>(-fBox.fLeft), static_cast<float>(-fBox.fTop));
+    if (a.fY == b.fY)
+      return;
+    const float down = a.fY < b.fY ? 1.0f : -1.0f;
+    if (down < 0.0f)
+      std::swap(a, b);
+    const float slope = (b.fX - a.fX) / (b.fY - a.fY), most = static_cast<float>(fBox.width());
+    const int first = std::max(0, static_cast<int>(std::floor(a.fY)));
+    const int last = std::min(fBox.height(), static_cast<int>(std::ceil(b.fY)));
+    for (int y = first; y < last; ++y) {
+      const float from = std::max(a.fY, static_cast<float>(y)), to = std::min(b.fY, static_cast<float>(y + 1));
+      // Outside the box across: at its side, what is right of it covered.
+      const auto at = [&](float height) { return std::clamp(a.fX + (height - a.fY) * slope, 0.0f, most); };
+      const auto [left, right] = std::minmax({at(from), at(to)});
+      this->span(static_cast<std::size_t>(y) * static_cast<std::size_t>(fBox.width() + 2), left, right, (to - from) * down);
+    }
+  }
+  // Each pixel covered at all: where it is, and how much.
+  void each(auto &&drawn) const {
+    for (int y = 0; y < fBox.height(); ++y) {
+      float sum = 0.0f;
+      for (int x = 0; x < fBox.width(); ++x) {
+        sum += fSums[static_cast<std::size_t>(y) * static_cast<std::size_t>(fBox.width() + 2) + static_cast<std::size_t>(x)];
+        if (const float covered = std::min(1.0f, std::abs(sum)); covered > 1.0f / 512.0f)
+          drawn(fBox.fLeft + x, fBox.fTop + y, covered);
+      }
+    }
+  }
+
+private:
+  // A line's part in one row, from `left` to `right`: `height` of it spread
+  // over the pixels it crosses, by how much of each is right of it.
+  void span(std::size_t row, float left, float right, float height) {
+    const auto first = static_cast<std::size_t>(left);
+    const auto past = std::max(first + 1, static_cast<std::size_t>(std::ceil(right)));
+    // What of the line's width the pixels before `x` have right of it.
+    const auto before = [&](float x) {
+      if (x <= left)
+        return 0.0f;
+      if (x >= right)
+        return x - (left + right) * 0.5f;
+      return (x - left) * (x - left) * 0.5f / (right - left);
+    };
+    float summed = 0.0f, covered = 0.0f;
+    for (std::size_t x = first; x < past; ++x) {
+      const float now = before(static_cast<float>(x + 1)) - before(static_cast<float>(x));
+      fSums[row + x] += (now - covered) * height;
+      covered = now;
+      summed = now;
+    }
+    fSums[row + past] += (1.0f - summed) * height;
+  }
+  SkIRect fBox;
+  std::vector<float> fSums;
+};
+
+// A shape's outline (the numbers of SkPath's kinds) as straight lines, each
+// of its parts closed, through a matrix: the curves cut finely enough for a
+// fortieth of a pixel.
+class Outline {
+public:
+  explicit Outline(const SkMatrix &matrix) : fMatrix(matrix) {}
+  void take(std::span<const float> said) {
+    while (!said.empty()) {
+      const float kind = said.front();
+      const std::size_t takes = kind == pathkind::kMove || kind == pathkind::kLine ? 2
+          : kind == pathkind::kQuad || kind == pathkind::kRect || kind == pathkind::kOval ? 4
+          : kind == pathkind::kCubic || kind == pathkind::kArc ? 6
+          : kind == pathkind::kRRect ? 12 : 0;
+      if (said.size() < takes + 1)
+        break;
+      const std::span<const float> n = said.subspan(1, takes);
+      if (kind == pathkind::kMove) this->move({n[0], n[1]});
+      else if (kind == pathkind::kLine) this->to({n[0], n[1]});
+      else if (kind == pathkind::kQuad) this->cubic(third(fAt, {n[0], n[1]}), third({n[2], n[3]}, {n[0], n[1]}), {n[2], n[3]});
+      else if (kind == pathkind::kCubic) this->cubic({n[0], n[1]}, {n[2], n[3]}, {n[4], n[5]});
+      else if (kind == pathkind::kClose) this->close();
+      else if (kind == pathkind::kRect) this->box(n);
+      else if (kind == pathkind::kRRect) this->rounded(n);
+      else if (kind == pathkind::kOval) {
+        this->move({n[0] + n[2], n[1]});
+        this->turn({n[0], n[1]}, {n[2], n[3]}, 0.0f, 360.0f);
+        this->close();
+      } else if (kind == pathkind::kArc) {
+        this->turn({n[0], n[1]}, {n[2], n[3]}, n[4], n[5]);
+      }
+      said = said.subspan(takes + 1);
+    }
+    this->close();
+  }
+  [[nodiscard]] const std::vector<std::pair<SkPoint, SkPoint>> &lines() const noexcept { return fLines; }
+  [[nodiscard]] SkRect bounds() const {
+    if (fLines.empty())
+      return {};
+    const auto xs = std::ranges::minmax(fLines | std::views::transform([](const auto &one) { return one.first.fX; }));
+    const auto ys = std::ranges::minmax(fLines | std::views::transform([](const auto &one) { return one.first.fY; }));
+    return {xs.min, ys.min, xs.max, ys.max};
+  }
+
+private:
+  // A quad as a cubic: its middle point pulled a third of the way to an end.
+  [[nodiscard]] static SkPoint third(SkPoint end, SkPoint middle) {
+    return {end.fX + (middle.fX - end.fX) * 2.0f / 3.0f, end.fY + (middle.fY - end.fY) * 2.0f / 3.0f};
+  }
+  void move(SkPoint p) {
+    this->close();
+    fStart = fAt = p;
+  }
+  void to(SkPoint p) {
+    fLines.emplace_back(fMatrix.mapPoint(fAt), fMatrix.mapPoint(p));
+    fAt = p;
+  }
+  void close() {
+    if (!(fAt == fStart))
+      this->to(fStart);
+  }
+  void cubic(SkPoint b, SkPoint c, SkPoint d) {
+    const SkPoint a = fAt;
+    const SkPoint pa = fMatrix.mapPoint(a), pb = fMatrix.mapPoint(b), pc = fMatrix.mapPoint(c), pd = fMatrix.mapPoint(d);
+    const float bend = std::max(std::hypot(pa.fX - 2.0f * pb.fX + pc.fX, pa.fY - 2.0f * pb.fY + pc.fY),
+                                std::hypot(pb.fX - 2.0f * pc.fX + pd.fX, pb.fY - 2.0f * pc.fY + pd.fY));
+    const int pieces = std::clamp(static_cast<int>(std::ceil(std::sqrt(30.0f * bend))), 1, 64);
+    for (int i = 1; i < pieces; ++i) {
+      const float t = static_cast<float>(i) / static_cast<float>(pieces), u = 1.0f - t;
+      const auto at = [&](float p, float q, float r, float s) { return u * u * u * p + 3.0f * u * u * t * q + 3.0f * u * t * t * r + t * t * t * s; };
+      this->to({at(a.fX, b.fX, c.fX, d.fX), at(a.fY, b.fY, c.fY, d.fY)});
+    }
+    this->to(d);
+  }
+  // Along an oval, a quarter of a turn at most to a curve.
+  void turn(SkPoint centre, SkPoint radii, float start, float sweep) {
+    const int pieces = std::max(1, static_cast<int>(std::ceil(std::abs(sweep) / 90.0f)));
+    const float step = sweep / static_cast<float>(pieces) * std::numbers::pi_v<float> / 180.0f;
+    const float reach = 4.0f / 3.0f * std::tan(step / 4.0f);
+    const float from = start * std::numbers::pi_v<float> / 180.0f;
+    const auto at = [&](float angle, float along) {
+      return SkPoint{centre.fX + radii.fX * (std::cos(angle) - along * std::sin(angle)),
+                     centre.fY + radii.fY * (std::sin(angle) + along * std::cos(angle))};
+    };
+    this->to(at(from, 0.0f));
+    for (int i = 0; i < pieces; ++i) {
+      const float a = from + step * static_cast<float>(i), b = a + step;
+      this->cubic(at(a, reach), at(b, -reach), at(b, 0.0f));
+    }
+  }
+  void box(std::span<const float> n) {
+    this->move({n[0], n[1]});
+    this->to({n[0] + n[2], n[1]});
+    this->to({n[0] + n[2], n[1] + n[3]});
+    this->to({n[0], n[1] + n[3]});
+    this->close();
+  }
+  void rounded(std::span<const float> n) {
+    const float right = n[0] + n[2], bottom = n[1] + n[3];
+    this->move({n[0], n[1] + n[5]});
+    this->turn({n[0] + n[4], n[1] + n[5]}, {n[4], n[5]}, 180.0f, 90.0f);
+    this->turn({right - n[6], n[1] + n[7]}, {n[6], n[7]}, 270.0f, 90.0f);
+    this->turn({right - n[8], bottom - n[9]}, {n[8], n[9]}, 0.0f, 90.0f);
+    this->turn({n[0] + n[10], bottom - n[11]}, {n[10], n[11]}, 90.0f, 90.0f);
+    this->close();
+  }
+  SkMatrix fMatrix;
+  SkPoint fStart{}, fAt{};
+  std::vector<std::pair<SkPoint, SkPoint>> fLines;
+};
+
+// A colour over another, both as they are said (not premultiplied): `over`
+// of the first, 0 to 1.
+[[nodiscard]] inline SkColor laid(const std::array<float, 3> &rgb, float over, SkColor under) {
+  const auto channel = [&](unsigned from_bit) { return static_cast<float>((under >> from_bit) & 0xFFu); };
+  const float kept = channel(24) / 255.0f * (1.0f - over), all = over + kept;
+  if (all <= 0.0f)
+    return 0u;
+  const auto mixed = [&](float of, float was) { return static_cast<unsigned>(std::lround((of * over + was * kept) / all)); };
+  return colorSetARGB(static_cast<unsigned>(std::lround(all * 255.0f)), mixed(rgb[0], channel(16)), mixed(rgb[1], channel(8)),
+                      mixed(rgb[2], channel(0)));
+}
 } // namespace skia::lite
 
 export namespace skia {
@@ -1108,14 +1294,8 @@ private:
           }
         if (weight <= 0.0f || sum[0] <= 0.0f)
           continue;
-        const float over = sum[0] / weight * alpha;
         SkColor &under = fTarget->colours[static_cast<std::size_t>(y) * static_cast<std::size_t>(fTarget->width) + static_cast<std::size_t>(x)];
-        const float kept = static_cast<float>(channel(under, 24)) / 255.0f * (1.0f - over), all = over + kept;
-        const auto mixed = [&](float of, unsigned was) {
-          return static_cast<unsigned>(std::lround((of / sum[0] * over + static_cast<float>(was) * kept) / all));
-        };
-        under = colorSetARGB(static_cast<unsigned>(std::lround(all * 255.0f)), mixed(sum[1], channel(under, 16)),
-                             mixed(sum[2], channel(under, 8)), mixed(sum[3], channel(under, 0)));
+        under = lite::laid({sum[1] / sum[0], sum[2] / sum[0], sum[3] / sum[0]}, sum[0] / weight * alpha, under);
       }
   }
   static constexpr SkRect kUnbounded{-1.0e9f, -1.0e9f, 1.0e9f, 1.0e9f};
@@ -1137,7 +1317,58 @@ private:
                    d = r.radii(SkRRect::kLowerRight_Corner), e = r.radii(SkRRect::kLowerLeft_Corner);
     return {pathkind::kRRect, b.fLeft, b.fTop, b.width(), b.height(), a.fX, a.fY, c.fX, c.fY, d.fX, d.fY, e.fX, e.fY};
   }
+  // The colour a paint has at a pixel: its own, or its linear gradient's --
+  // its colours evenly along its line, by its own alpha.
+  [[nodiscard]] auto colouring(const SkPaint &paint) {
+    const SkShader *shader = paint.getShader();
+    const bool shaded = shader != nullptr && shader->linear && !shader->colours.empty();
+    SkMatrix back;
+    (void)top().matrix.invert(&back);
+    const SkPoint from = shaded ? shader->from : SkPoint{}, to = shaded ? shader->to : SkPoint{};
+    const SkPoint along{to.fX - from.fX, to.fY - from.fY};
+    const float length = along.fX * along.fX + along.fY * along.fY;
+    return [colours = shaded ? shader->colours : std::vector{paint.getColor4f()}, alpha = shaded ? paint.getAlphaf() : 1.0f, back, from,
+            along, length](float x, float y) {
+      if (colours.size() == 1 || length <= 0.0f) {
+        SkColor4f only = colours.front();
+        only.fA *= alpha;
+        return only;
+      }
+      const SkPoint at = back.mapXY(x, y);
+      const float t = std::clamp(((at.fX - from.fX) * along.fX + (at.fY - from.fY) * along.fY) / length, 0.0f, 1.0f) *
+                      static_cast<float>(colours.size() - 1);
+      const std::size_t before = std::min(static_cast<std::size_t>(t), colours.size() - 2);
+      const SkColor4f &a = colours[before], &b = colours[before + 1];
+      const auto mixed = [part = t - static_cast<float>(before)](float one, float other) { return one + (other - one) * part; };
+      return SkColor4f{mixed(a.fR, b.fR), mixed(a.fG, b.fG), mixed(a.fB, b.fB), mixed(a.fA, b.fA) * alpha};
+    };
+  }
+  // A shape into the pixels this canvas has, filled with its paint's colour
+  // or its linear gradient. A wallpaper's pattern is drawn so once and kept:
+  // with nothing drawn, a page showed none. What is only stroked is not
+  // drawn: nothing here keeps an outline as pixels.
+  void shapeInto(std::span<const float> numbers, const SkPaint &paint) {
+    const SkColor4f colour = paint.getColor4f();
+    if (paint.getStyle() == SkPaint::kStroke_Style || colour.fA <= 0.0f)
+      return;
+    lite::Outline outline(top().matrix);
+    outline.take(numbers);
+    SkRect seen = outline.bounds();
+    if (seen.isEmpty() || !seen.intersect(top().clip) || !seen.intersect(SkRect::MakeIWH(fTarget->width, fTarget->height)))
+      return;
+    lite::Coverage covered(seen.roundOut());
+    for (const auto &[from, to] : outline.lines())
+      covered.line(from, to);
+    const auto coloured = this->colouring(paint);
+    covered.each([&](int x, int y, float much) {
+      const SkColor4f here = coloured(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
+      SkColor &under = fTarget->colours[static_cast<std::size_t>(y) * static_cast<std::size_t>(fTarget->width) + static_cast<std::size_t>(x)];
+      under = lite::laid({here.fR * 255.0f, here.fG * 255.0f, here.fB * 255.0f}, here.fA * much, under);
+    });
+  }
   void shape(std::vector<float> numbers, const SkPaint &paint) {
+    if (fTarget != nullptr)
+      this->shapeInto(numbers, paint);
     if (fPage == 0 && fRecord == nullptr)
       return;
     keep({.kind = lite::Command::kDraw, .shape = std::move(numbers), .paint = paint});

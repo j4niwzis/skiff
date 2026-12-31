@@ -168,6 +168,8 @@ void canvasCircle(Handle h, float cx, float cy, float r, Colour c) { memory::can
 void canvasText(Handle h, float x, float y, float size, Colour c, std::string_view t) { memory::canvasText(h, x, y, size, c, t); }
 std::string drawn(Handle h) { return memory::drawn(h); }
 std::string objectUrl(std::span<const unsigned char> bytes, std::string_view mime) { return memory::objectUrl(bytes, mime); }
+float pixelRatio() { return memory::pixelRatio(); }
+void setPixelRatio(float ratio) { memory::setPixelRatio(ratio); }
 // Scrolled as the program says (a jump, its end): the engine's own scroll set,
 // past its end where `offset` is below zero (the engine stops it there).
 void scrollTo(Handle h, float offset) {

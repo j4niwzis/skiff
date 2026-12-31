@@ -139,6 +139,13 @@ std::string objectUrl(std::span<const unsigned char> bytes, std::string_view mim
 }
 void scrollTo(Handle h, float offset) { set(at(h).attrs, "data-skiff-scroll", offset < 0.0f ? "end" : std::to_string(static_cast<int>(offset))); }
 
+// The screen a test says its page is on: its pixels to one of the page's.
+inline float &screenRatio() {
+  static float ratio = 1.0f;
+  return ratio;
+}
+float pixelRatio() { return screenRatio(); }
+void setPixelRatio(float ratio) { screenRatio() = ratio; }
 void picture(Handle h, const std::vector<std::uint8_t> &, int, int, std::string_view key) {
   set(at(h).attrs, "data-skiff-picture", key);
   // That it was given its pixels: a browser's element has a src then.
@@ -162,6 +169,7 @@ void fire(Handle target, std::string_view event, std::string_view v) {
 }
 void reset() {
   elements() = {Element{}, Element{.tag = "body"}};
+  screenRatio() = 1.0f;
 }
 
 } // namespace skiff::web::memory

@@ -263,20 +263,36 @@ public:
   // layout that only measures what holds it: a box with no limit, where
   // nothing scrolls. Put back by a jump instead, the glide stopped at every
   // frame: the wheel crawled and a drag let go had no fling.
+  // And where it was told to go, not gone there yet: the measuring layout
+  // went, and its going was undone with the rest -- the offset set from
+  // outside (a page's own scrolling, a list's place restored) lost, and a list
+  // that had been at its end sent back there at every step of the reader's.
   struct Held {
     skiff::scene::ScrollGesture scroll;
+    std::optional<float> jumpTo;
+    bool toEnd = false, glidingToEnd = false;
+    float endTarget = 0.0f;
     float extent = 0.0f, lastOffset = 0.0f;
     skia::SkRect lastBox = skia::SkRect::MakeEmpty();
   };
-  [[nodiscard]] Held held() const { return {fScroll, fExtent, fLastOffset, fLastBox}; }
+  [[nodiscard]] Held held() const { return {fScroll, fJumpTo, fToEnd, fGlidingToEnd, fEndTarget, fExtent, fLastOffset, fLastBox}; }
   void restore(const Held &was) {
     fScroll = was.scroll;
+    fJumpTo = was.jumpTo;
+    fToEnd = was.toEnd;
+    fGlidingToEnd = was.glidingToEnd;
+    fEndTarget = was.endTarget;
     fExtent = was.extent;
     fLastOffset = was.lastOffset;
     fLastBox = was.lastBox;
   }
   [[nodiscard]] float current() const noexcept { return fScroll.offset(); }
-  [[nodiscard]] skiff::scene::Look look() const { return skiff::scene::look::scrolled{}; }
+  [[nodiscard]] skiff::scene::Look look() const { return skiff::scene::look::scrolled{.follows = !fStays}; }
+  // Read from its top, as a list of rooms: what comes into it, or another
+  // height of its own, leaves it where it is. A view follows its end by
+  // default, as a chat -- and one all of whose rows fit is at its end: with a
+  // row more, or a lower window, such a list went to its bottom.
+  void setStays(bool stays) { fStays = stays; }
   [[nodiscard]] float extent() const noexcept { return fExtent; }
 
   // In a provisional box -- a parent sized by what it holds measuring
@@ -406,7 +422,7 @@ public:
     // above and however its own box changes (a bar opened under it): not
     // left where it was to be glided down again. Not while it is moving: a
     // wheel moving it off the end is not pulled back.
-    const bool following = fLaidOut && this->atEnd() && !fScroll.dragging() && !fScroll.moving();
+    const bool following = !fStays && fLaidOut && this->atEnd() && !fScroll.dragging() && !fScroll.moving();
     // Several, in case the first goes with the change: the first of them
     // still there is kept in place -- those a provisional pass found before
     // it laid the rows out, where it came first.
@@ -480,7 +496,7 @@ public:
       fScroll.jumpTo(fExtent);
       fLastOffset = scene::snapToPixel(fExtent);
       this->followed(offset);
-    } else if (laidOutBefore && !following && !fToEnd && !fGlidingToEnd && !fScroll.dragging() &&
+    } else if (!fStays && laidOutBefore && !following && !fToEnd && !fGlidingToEnd && !fScroll.dragging() &&
                box.width() == boxBefore.width() && box.height() != boxBefore.height() &&
                scene::work::provisionalDepth() == 0) {
       // (Not in a provisional box, another height than its own: the view
@@ -1179,6 +1195,7 @@ public:
   std::tuple<Children...> fChildren;
 
 private:
+  bool fStays = false;
   skiff::scene::ScrollGesture fScroll;
   float fExtent = 0.0f;
   // What was drawn ahead: above the view, below it -- each the part of the

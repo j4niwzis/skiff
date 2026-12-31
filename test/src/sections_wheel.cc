@@ -368,4 +368,47 @@ TEST(SectionsWheel, ReadAgainTheSameMakesNothingAndTheTabsStay) {
   EXPECT_EQ(parts, 8);
   EXPECT_EQ(tabs, 4) << "the tabs were made again, their strip back at its start";
 }
+
+// A list of rooms -- virtual rows -- stays where its reader has it: put
+// somewhere by the page that scrolls it, though its parent measures it first
+// with room without end; not sent to its bottom as rows come to one that was
+// empty, nor as its window is lowered to less than its rows.
+TEST(VirtualRows, AListStaysWhereItsReaderHasIt) {
+  using Item = std::pair<int, int>;
+  const auto make = [](const Item &) { return ::skiff::compose::build(column(vbox(0.0f, {.fillX = true, .height = 60.0f}))); };
+  using Rows = nodes::MemoRows<int, int, std::invoke_result_t<decltype(make), const Item &>, std::remove_cv_t<decltype(make)>>;
+  Rows rows(make);
+  rows.apply({.fillX = true, .autoSize = scene::axes::kY});
+  auto view = nodes::ScrollContainer(std::move(rows));
+  view.apply({.fillX = true, .fillY = true});
+  auto list = ::skiff::compose::build(virtual_rows<Item>([](const Item &) { return 60; }, std::move(view)));
+  const auto lay = [&](float height) {
+    ++scene::work::layoutPass();
+    ++scene::work::provisionalDepth();
+    list.invalidateLayout();
+    scene::layout(list, skia::SkRect::MakeWH(240.0f, 1.0e7f));
+    --scene::work::provisionalDepth();
+    list.invalidateLayout();
+    scene::layout(list, skia::SkRect::MakeWH(240.0f, height));
+  };
+  lay(400.0f);
+  list.read(std::views::iota(0, 30) | std::views::transform([](int i) { return Item(i, i); }) | std::ranges::to<std::vector>());
+  lay(400.0f);
+  EXPECT_FLOAT_EQ(list.extent(), 1400.0f);
+  EXPECT_FLOAT_EQ(list.current(), 0.0f) << "rows come, sent to its end";
+  // From its end, up a little, as a page's reader scrolls: there it stays.
+  list.setCurrent(1400.0f);
+  lay(400.0f);
+  EXPECT_FLOAT_EQ(list.current(), 1400.0f);
+  list.setCurrent(1385.0f);
+  lay(400.0f);
+  EXPECT_FLOAT_EQ(list.current(), 1385.0f) << "sent back to its end";
+  lay(400.0f);
+  EXPECT_FLOAT_EQ(list.current(), 1385.0f);
+  // All its rows in its window, then not.
+  list.setCurrent(0.0f);
+  lay(1900.0f);
+  lay(700.0f);
+  EXPECT_FLOAT_EQ(list.current(), 0.0f) << "its window lowered, sent to its end";
+}
 }  // namespace

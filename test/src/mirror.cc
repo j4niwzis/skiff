@@ -663,6 +663,42 @@ TEST(Mirror, AMentionHasItsFace) {
   EXPECT_LT(face, pill) << html;
 }
 
+// A mention's picture come after its line was shown: an <img> in place of the
+// letters, and still where they were, before the name.
+struct LateFace {
+  static skia::Sp<skia::SkImage> &come() {
+    static skia::Sp<skia::SkImage> one;
+    return one;
+  }
+  static std::optional<scene::PillPicture> pill(std::string_view) {
+    return scene::PillPicture{.picture = &come(), .top = 0xff3366ccu, .bottom = 0xff112233u, .initials = "AB"};
+  }
+  static const skia::Sp<skia::SkImage> *picture(std::string_view) { return nullptr; }
+};
+TEST(Mirror, AFaceComeLateStaysAtTheStartOfItsMention) {
+  dom::reset();
+  LateFace::come() = nullptr;
+  nodes::BasicText<LateFace> said("to \u2003\u2002Ann, hello", 14.0f, 0xff000000u);
+  said.setLinks({{.first = 3, .last = 12, .target = "@ann:example.org", .pill = true}}, 0xff3366ccu);
+  scene::Scene tree(std::move(said));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  std::string html = dom::dump(dom::root());
+  ASSERT_LT(html.find(">AB<"), html.find("Ann")) << html;
+  // No line under it, as under a link.
+  EXPECT_TRUE(html.contains("text-decoration:none;")) << html;
+  const std::array<std::uint8_t, 4> red{255, 0, 0, 255};
+  LateFace::come() = skia::imageFromRGBA(1, 1, red.data());
+  shown.sync(tree.root());
+  html = dom::dump(dom::root());
+  EXPECT_FALSE(html.contains(">AB<")) << html;
+  ASSERT_TRUE(html.contains("<img")) << html;
+  EXPECT_LT(html.find("to <"), html.find("<img")) << html;
+  EXPECT_LT(html.find("<img"), html.find("Ann")) << html;
+  EXPECT_LT(html.find("Ann"), html.find(", hello")) << html;
+}
+
 // A part placed out of its row's flow -- a face beside a bubble, in the
 // padding kept for it -- is placed from inside the padding, as skiff places
 // it: the engine's own place for it is from the padding's outer edge.
@@ -914,6 +950,106 @@ TEST(Mirror, EnterIsTheProgramsFirst) {
   EXPECT_TRUE(shown.keyed(tree, field, scene::key::down{scene::keys::kEnter, {}}));
   EXPECT_EQ(tree.root().fSent, 1);
   EXPECT_FALSE(shown.keyed(tree, field, scene::key::down{scene::keys::kA, {}}));
+}
+
+// A chat's wallpaper, as skiff-widgets draws it: a gradient, and over it a
+// pattern drawn once into pixels.
+struct Papered : scene::Node {
+  Papered() { fState.apply({.width = 20.0f, .height = 20.0f}); }
+  template <class P> void drawSelf(P &p, float alpha) {
+    p.verticalGradient(fState.fBounds, 0xff102030u, 0xff405060u, alpha);
+  }
+};
+TEST(Mirror, AVerticalGradientHasBothItsColours) {
+  dom::reset();
+  scene::Scene tree(Papered{});
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(20.0f, 20.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("linear-gradient(rgba(16,32,48,1),rgba(64,80,96,1))")) << html;
+}
+
+// What is made for its box -- a wallpaper's pattern -- is told the screen's
+// pixels, and is put down in the page's: made at one a pixel, it was coarse on
+// a phone.
+struct MadeAtTheScreens : scene::Node {
+  float fScale = 0.0f;
+  MadeAtTheScreens() { fState.apply({.width = 20.0f, .height = 20.0f}); }
+  template <class P> void drawSelf(P &p, float alpha) {
+    fScale = p.deviceScale();
+    p.fillRect(fState.fBounds, 0xff102030u, alpha);
+  }
+};
+TEST(Mirror, APainterKnowsTheScreensPixels) {
+  dom::reset();
+  dom::setPixelRatio(3.0f);
+  scene::Scene tree(MadeAtTheScreens{});
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(20.0f, 20.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  EXPECT_FLOAT_EQ(tree.root().fScale, 3.0f);
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("width:20px;")) << html;
+  EXPECT_FALSE(html.contains("60px")) << html;
+  dom::reset();
+}
+
+// What a page's stand-in for Skia keeps of a shape drawn into a bitmap: a
+// wallpaper's pattern was thrown away, and a page showed an empty picture.
+skia::SkBitmap drawnInto(int side, auto &&draw) {
+  skia::SkBitmap bitmap;
+  EXPECT_TRUE(bitmap.tryAllocN32Pixels(side, side));
+  bitmap.eraseColor(0);
+  skia::SkCanvas into(bitmap);
+  draw(into);
+  return bitmap;
+}
+skia::SkPaint filled(skia::SkColor colour) {
+  skia::SkPaint paint;
+  paint.setAntiAlias(true);
+  paint.setColor(colour);
+  return paint;
+}
+TEST(Stand, APathIsFilledInABitmapThroughItsMatrix) {
+  const auto bitmap = drawnInto(20, [](skia::SkCanvas &into) {
+    into.translate(4.0f, 2.0f);
+    into.scale(2.0f, 2.0f);
+    skia::SkPathBuilder box;
+    box.moveTo(0.0f, 0.0f).lineTo(5.0f, 0.0f).lineTo(5.0f, 5.25f).lineTo(0.0f, 5.25f).close();
+    into.drawPath(box.detach(), filled(0xff336699u));
+  });
+  EXPECT_EQ(bitmap.getColor(4, 2), 0xff336699u);
+  EXPECT_EQ(bitmap.getColor(13, 11), 0xff336699u);
+  EXPECT_EQ(bitmap.getColor(3, 5), 0u);
+  EXPECT_EQ(bitmap.getColor(14, 5), 0u);
+  // Half of its last row: half as opaque, in the same colour.
+  EXPECT_NEAR(static_cast<int>(bitmap.getColor(8, 12) >> 24), 128, 1);
+  EXPECT_EQ(bitmap.getColor(8, 12) & 0xffffffu, 0x336699u);
+}
+TEST(Stand, ACurveCoversWhatItGoesRoundAndAHoleIsLeft) {
+  const auto covered = [](const skia::SkBitmap &bitmap) {
+    float sum = 0.0f;
+    for (const int y : std::views::iota(0, bitmap.height()))
+      for (const int x : std::views::iota(0, bitmap.width())) sum += static_cast<float>(bitmap.getColor(x, y) >> 24) / 255.0f;
+    return sum;
+  };
+  const auto disc = drawnInto(40, [](skia::SkCanvas &into) { into.drawCircle(20.0f, 20.0f, 15.0f, filled(0xff000000u)); });
+  EXPECT_NEAR(covered(disc), std::numbers::pi_v<float> * 225.0f, 3.0f);
+  // Past the bitmap's left side: what is in it covered whole.
+  const auto cut = drawnInto(40, [](skia::SkCanvas &into) { into.drawCircle(0.0f, 20.0f, 15.0f, filled(0xff000000u)); });
+  EXPECT_NEAR(covered(cut), std::numbers::pi_v<float> * 112.5f, 3.0f);
+  EXPECT_EQ(cut.getColor(0, 20) >> 24, 255u);
+  EXPECT_EQ(cut.getColor(30, 20), 0u);
+  const auto holed = drawnInto(20, [](skia::SkCanvas &into) {
+    skia::SkPathBuilder ring;
+    ring.moveTo(2.0f, 2.0f).lineTo(18.0f, 2.0f).lineTo(18.0f, 18.0f).lineTo(2.0f, 18.0f).close();
+    ring.moveTo(6.0f, 6.0f).lineTo(6.0f, 14.0f).lineTo(14.0f, 14.0f).lineTo(14.0f, 6.0f).close();
+    into.drawPath(ring.detach(), filled(0xff000000u));
+  });
+  EXPECT_EQ(holed.getColor(10, 10), 0u);
+  EXPECT_EQ(holed.getColor(4, 10) >> 24, 255u);
+  EXPECT_EQ(holed.getColor(16, 10) >> 24, 255u);
 }
 
 } // namespace
