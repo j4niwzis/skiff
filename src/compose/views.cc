@@ -561,10 +561,12 @@ template <class N> struct ClampedWidth : N {
     // Laid out with room for anything, to learn how wide it would be: no
     // window's width. Taken for one, the widest of the pass, a chat list that
     // fills a phone's window was ten million wide, its times and its counts
-    // off the screen.
+    // off the screen. One that takes all there is says so still, as wide as
+    // it is given: told its wanted width instead, the column it is in was no
+    // wider, and a phone's list left the right of the screen empty.
     constexpr float kNoWindow = 1.0e6f;
     if (parent.width() >= kNoWindow) {
-      if (fPass != pass) this->fState.fWidth = std::max(fLimit.wanted, fLimit.least);
+      this->fState.fWidth = fLimit.whole ? parent.width() : std::max(fLimit.wanted, fLimit.least);
       return;
     }
     fRoom = fPass == pass ? std::max(fRoom, parent.width()) : parent.width();

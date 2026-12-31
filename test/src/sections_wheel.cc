@@ -371,15 +371,24 @@ TEST(SectionsWheel, ReadAgainTheSameMakesNothingAndTheTabsStay) {
 
 // A phone's chat list, as wide as its window.
 TEST(VirtualRows, AClampedWidthLaidOutWithRoomForAnythingIsAsWideAsItsWindow) {
-  auto node = ::skiff::compose::build(clamped_width({.whole = true}, column(vbox(0.0f, {.fill = true}))));
-  const auto window = skia::SkRect::MakeXYWH(0.0f, 0.0f, 390.0f, 780.0f), anything = skia::SkRect::MakeXYWH(0.0f, 0.0f, 1.0e7f, 1.0e7f);
-  scene::layout(node, anything);
-  scene::layout(node, window);
-  EXPECT_FLOAT_EQ(node.bounds().width(), 390.0f);
-  scene::layout(node, anything);
-  EXPECT_LT(node.bounds().width(), 1000.0f);
-  scene::layout(node, window);
-  EXPECT_FLOAT_EQ(node.bounds().width(), 390.0f);
+  // Held as mux's list is: in a column as wide as what it holds, in a row.
+  struct Side : scene::Node {
+    Side() { this->apply({.fill = true}); }
+  };
+  auto made = ::skiff::compose::build(row(hbox(0.0f, {.fill = true}),
+      column(vbox(0.0f, {.fillY = true, .autoSize = scene::axes::kX}), clamped_width({.wanted = 300.0f, .whole = true},
+          column(vbox(0.0f, {.fill = true}), Side())))));
+  scene::Scene tree(std::move(made));
+  const auto wide = [&](float window) {
+    tree.layoutIfNeeded(skia::SkRect::MakeWH(window, 780.0f));
+    (void)tree.finishFrame();
+    float width = 0.0f;
+    scene::forEachNode<Side>(tree.root(), [&](Side &one) { width = one.bounds().width(); });
+    return width;
+  };
+  EXPECT_FLOAT_EQ(wide(390.0f), 390.0f);
+  EXPECT_FLOAT_EQ(wide(780.0f), 780.0f);
+  EXPECT_FLOAT_EQ(wide(390.0f), 390.0f);
 }
 
 // A list of rooms -- virtual rows -- stays where its reader has it: put
