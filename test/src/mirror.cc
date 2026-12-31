@@ -507,6 +507,63 @@ TEST(Mirror, ARowGoneIsTakenOut) {
   EXPECT_EQ(shown.size(), three);
 }
 
+// A long list scrolled: what is written is the view and what of it moved,
+// not each row it holds; so where a word in one row changes.
+TEST(Mirror, AScrolledListIsNotWrittenWhole) {
+  dom::reset();
+  using Rows = nodes::MemoRows<std::string, std::string, std::invoke_result_t<decltype(make_named), const Named &>, std::remove_cv_t<decltype(make_named)>>;
+  Rows rows(make_named);
+  rows.apply({.fillX = true, .autoSize = scene::axes::kY});
+  const auto named = [](std::string_view last) {
+    return std::views::iota(0, 200) | std::views::transform([last](int at) { return Named(std::format("row {}", at), at == 199 ? std::string(last) : std::format("words {}", at)); }) |
+           std::ranges::to<std::vector>();
+  };
+  (void)rows.read(named("the last"));
+  nodes::ScrollContainer view(std::move(rows));
+  view.apply({.fillX = true, .height = 300.0f});
+  using View = decltype(view);
+  scene::Scene tree(c::Box<View>(c::vbox(0.0f, {.fill = true}), std::move(view)));
+  View &list = std::get<0>(tree.root().fParts);
+  mirror::Mirror shown;
+  double now = 0.0;
+  const auto frame = [&] {
+    tree.update(now += 16.0);
+    (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+    shown.sync(tree.root());
+    (void)tree.finishFrame();
+    return shown.written();
+  };
+  const std::size_t all = frame();
+  ASSERT_GT(all, 400u);
+  (void)frame();
+  list.setCurrent(500.0f);
+  EXPECT_LT(frame(), 20u);
+  list.setCurrent(560.0f);
+  EXPECT_LT(frame(), 20u);
+  (void)std::get<0>(list.fChildren).read(named("another last"));
+  EXPECT_LT(frame(), 20u);
+  EXPECT_TRUE(dom::dump(dom::root()).contains(">another last<"));
+}
+
+// Only the words told to be selectable are the browser's to select: a drag
+// across any others scrolls what they are in.
+TEST(Mirror, OnlySelectableWordsAreSelected) {
+  dom::reset();
+  nodes::Text said("a message", 14.0f, 0xff000000u);
+  said.setSelectable(true);
+  scene::Scene tree(::skiff::compose::build(c::column(c::vbox(0.0f), std::move(said), nodes::Text("a name", 14.0f, 0xff000000u))));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  const std::size_t marked = html.find("data-skiff-select");
+  ASSERT_NE(marked, std::string::npos) << html;
+  EXPECT_EQ(html.find("data-skiff-select", marked + 1), std::string::npos) << html;
+  EXPECT_LT(marked, html.find("a message")) << html;
+  EXPECT_GT(html.find("a name"), html.find("a message")) << html;
+  EXPECT_TRUE(skiff::web::pageCss().contains("body{-webkit-user-select:none;user-select:none}"));
+}
+
 // A line longer than its room is the browser's to scroll sideways, a
 // finger's gestures being its own; skiff's shift is not written over it.
 TEST(Mirror, ALongLineScrollsSideways) {

@@ -108,6 +108,11 @@ struct Css {
          // A picture not here yet, or with no pixels: nothing, not the frame
          // a browser puts round an <img> that has none.
          "img:not([src]){visibility:hidden}\n"
+         // Only what the program lets be selected is: a drag anywhere else
+         // is the program's -- a list scrolled by the mouse selected the
+         // words it went over.
+         "body{-webkit-user-select:none;user-select:none}\n"
+         "[data-skiff-select],input,textarea{-webkit-user-select:text;user-select:text}\n"
          "[data-skiff-hover]:hover{background-color:var(--skiff-hover-bg)!important}\n"
          "[data-skiff-focus]:focus-within{background-color:var(--skiff-focus-bg)!important}\n"
          "[data-skiff-reveal]{opacity:0;transition:opacity .12s}\n"

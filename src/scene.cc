@@ -1008,8 +1008,11 @@ inline void hint(NodeId parent, NodeId child) {
                  head != nullptr ? static_cast<std::uint32_t>(*head) : 0u});
   hintHeads().insert(parent, all.size());
 }
-// A node changed: it and all above it, marked, and the way down to it.
-inline void mark(NodeId id) {
+// A node changed: it and all above it, marked, and the way down to it. Where
+// a node under it is going (`going`), the way up may come to one gone before
+// it -- a row another is moved onto: its own node first, its parts after --
+// which told its parent as it went: nothing to look for.
+inline void mark(NodeId id, bool going = false) {
   auto &marked = pending();
   const auto &up = parents();
   for (;;) {
@@ -1021,6 +1024,8 @@ inline void mark(NodeId id) {
       // A node marks itself as it is made, filling itself in: a list's new
       // rows had every walk of the frame go over the whole tree.
       const Entry *here = entry(id);
+      if (here == nullptr && going)
+        return;
       if (!roots().contains(id) && (here == nullptr || !here->unseen)) {
         ++fullGeneration();
       }
@@ -1154,18 +1159,18 @@ inline void record(NodeId child, NodeId parent, std::uint32_t place) {
   return static_cast<std::size_t>(x ^ (x >> 31));
 }
 // Its parent's children changed: that parent, walked whole and marked.
-inline void reshape(NodeId id) {
+inline void reshape(NodeId id, bool going = false) {
   if (const NodeId *above = parents().find(id)) {
     const NodeId parent = *above;
     // Marked once: a list whose rows all move said it once for each.
     if (reshaped().insert(parent)) {
-      mark(parent);
+      mark(parent, going);
     }
   }
 }
 // A node gone: its parent reshaped, its entries with it.
 inline void gone(NodeId id) {
-  reshape(id);
+  reshape(id, true);
   pending().erase(id);
   ticking().erase(id);
   roots().erase(id);

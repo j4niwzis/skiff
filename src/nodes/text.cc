@@ -594,7 +594,8 @@ public:
                                      .quoteColour = fQuoteColour,
                                      .wrapped = fWrapChoice,
                                      .elided = fElided,
-                                     .monospace = fMonospace};
+                                     .monospace = fMonospace,
+                                     .selectable = fSelectable};
   }
 
   // Cut to this width instead of sizing to the text.

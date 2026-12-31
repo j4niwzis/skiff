@@ -1233,6 +1233,7 @@ private:
     // engine measure it: its font metrics and line breaks can differ.
     // Reusing the measured height clipped lines and overlapped later rows.
     spl::visit(spl::overloaded{[&](const scene::look::words &words) {
+                                if (words.selectable) now.attr("data-skiff-select", "");
                                 now.eraseStyle<css::height>();
                                 // Broken where its room ends: as wide as its
                                 // words, within that room, and no wider at its
