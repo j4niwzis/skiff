@@ -108,7 +108,13 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
   // so that minimum must not push the composer outside the window.
   m.style(css::min_width{css::pixels{s.fMinWidth}});
   m.style(css::min_height{css::pixels{s.fMinHeight}});
-  if (s.fMaxWidth > 0.0f) m.style(css::max_width{css::pixels{s.fMaxWidth}});
+  // In a flow, no wider than what holds it either, as skiff's own layout has
+  // it: a bubble's most is said for a desktop, and on a phone it was given
+  // all of that and ran off the screen. Not what floats over its place (a
+  // menu), nor what is moved along in its box.
+  const bool held = !s.fOutOfFlow && spl::visit(spl::overloaded{[](const in_flex &flow) { return !flow.across; }, [](const auto &) { return false; }}, holder);
+  if (s.fMaxWidth > 0.0f)
+    m.style(held ? css::max_width{css::within{css::pixels{s.fMaxWidth}, css::percent{100}}} : css::max_width{css::pixels{s.fMaxWidth}});
   if (s.fMaxHeight > 0.0f) m.style(css::max_height{css::pixels{s.fMaxHeight}});
   const scene::Margin none{};
   if (!(s.fMargin == none)) m.style(css::margin{cssMargin(s.fMargin)});
@@ -175,7 +181,10 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
                    const bool along = flow.row ? s.fGrowAxes.has<scene::axis::x>() || relX
                                                : s.fGrowAxes.has<scene::axis::y>() || relY;
                    const bool grows = flow.row ? s.fGrowAxes.has<scene::axis::x>() : s.fGrowAxes.has<scene::axis::y>();
-                   const bool shrinks = flow.row ? s.fShrinkAxes.has<scene::axis::x>() : s.fShrinkAxes.has<scene::axis::y>();
+                   // And one as wide as what it holds, to a limit, gives way
+                   // to what is beside it: a bubble to its face.
+                   const bool limited = s.fMaxWidth > 0.0f && s.fAutoSizeAxes.has<scene::axis::x>() && !flow.across;
+                   const bool shrinks = flow.row ? s.fShrinkAxes.has<scene::axis::x>() || limited : s.fShrinkAxes.has<scene::axis::y>();
                    m.style(css::flex{css::flex_values{grows ? 1.0f : 0.0f, grows || shrinks ? 1.0f : 0.0f,
                        grows ? css::Size{css::pixels{0}} : css::Size{css::auto_{}}}});
                    if (along && (flow.row ? s.fMinWidth : s.fMinHeight) <= 0.0f)
@@ -1267,7 +1276,8 @@ private:
                                 const bool breaks = !words.elided && words.wrapped == std::optional(true);
                                 if (!state.fRelativeSizeAxes.has<scene::axis::x>() && !state.fGrowAxes.has<scene::axis::x>()) {
                                   now.style(breaks ? css::width{css::fit_content{}} : css::width{css::max_content{}});
-                                  now.style(state.fMaxWidth > 0.0f ? css::max_width{css::pixels{state.fMaxWidth}} : css::max_width{css::percent{100}});
+                                  // (Its most, where it says one: stateOf's.)
+                                  if (state.fMaxWidth <= 0.0f) now.style(css::max_width{css::percent{100}});
                                 }
                                 if (breaks)
                                   now.style(css::overflow_wrap{css::anywhere{}});

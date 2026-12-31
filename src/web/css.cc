@@ -74,8 +74,14 @@ struct calculated {
   pixels subtract;
   friend bool operator==(calculated, calculated) = default;
 };
+// A size of its own, within a share of what holds it: whichever is less.
+struct within {
+  pixels most;
+  percent share;
+  friend bool operator==(within, within) = default;
+};
 using Length = std::variant<zero, pixels, percent, vmax, calculated>;
-using Size = std::variant<zero, pixels, percent, vmax, calculated, auto_, max_content, min_content, fit_content>;
+using Size = std::variant<zero, pixels, percent, vmax, calculated, within, auto_, max_content, min_content, fit_content>;
 using Display = std::variant<none, flex_box, grid, block, webkit_box, inline_flex, inline_block>;
 using Alignment = std::variant<flex_start, flex_end, center, stretch, start, end>;
 using Justification = std::variant<flex_start, flex_end, center, space_between, space_around>;
@@ -271,6 +277,7 @@ inline std::string write(pixels one) { return number(one.value, 2) + "px"; }
 inline std::string write(percent one) { return number(one.value) + "%"; }
 inline std::string write(vmax one) { return number(one.value) + "vmax"; }
 inline std::string write(calculated one) { return "calc(" + write(one.share) + " - " + write(one.subtract) + ")"; }
+inline std::string write(within one) { return "min(" + write(one.most) + "," + write(one.share) + ")"; }
 inline std::string write(float one) { return number(one); }
 inline std::string write(int one) { return std::to_string(one); }
 inline std::string write(rgba one) {

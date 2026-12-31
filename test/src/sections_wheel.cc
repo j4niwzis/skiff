@@ -369,6 +369,19 @@ TEST(SectionsWheel, ReadAgainTheSameMakesNothingAndTheTabsStay) {
   EXPECT_EQ(tabs, 4) << "the tabs were made again, their strip back at its start";
 }
 
+// A phone's chat list, as wide as its window.
+TEST(VirtualRows, AClampedWidthLaidOutWithRoomForAnythingIsAsWideAsItsWindow) {
+  auto node = ::skiff::compose::build(clamped_width({.whole = true}, column(vbox(0.0f, {.fill = true}))));
+  const auto window = skia::SkRect::MakeXYWH(0.0f, 0.0f, 390.0f, 780.0f), anything = skia::SkRect::MakeXYWH(0.0f, 0.0f, 1.0e7f, 1.0e7f);
+  scene::layout(node, anything);
+  scene::layout(node, window);
+  EXPECT_FLOAT_EQ(node.bounds().width(), 390.0f);
+  scene::layout(node, anything);
+  EXPECT_LT(node.bounds().width(), 1000.0f);
+  scene::layout(node, window);
+  EXPECT_FLOAT_EQ(node.bounds().width(), 390.0f);
+}
+
 // A list of rooms -- virtual rows -- stays where its reader has it: put
 // somewhere by the page that scrolls it, though its parent measures it first
 // with room without end; not sent to its bottom as rows come to one that was

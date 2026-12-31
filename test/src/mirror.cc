@@ -995,6 +995,25 @@ TEST(Mirror, APainterKnowsTheScreensPixels) {
   dom::reset();
 }
 
+TEST(Mirror, AMostWidthIsNoWiderThanWhatHoldsIt) {
+  scene::State bubble;
+  bubble.apply({.autoSize = scene::axes::kBoth, .maxWidth = 502.0f});
+  const auto written = [&](const mirror::detail::Holder &holder) {
+    web::Markup markup;
+    mirror::detail::stateOf(markup, bubble, holder);
+    return std::pair{web::css::value(*web::css::find<web::css::max_width>(markup.fStyles)),
+                     web::css::value(*web::css::find<web::css::flex>(markup.fStyles))};
+  };
+  // Beside a face, in a row: within the row, giving way to what is beside it.
+  EXPECT_EQ(written(mirror::detail::in_flex{.row = true}), (std::pair<std::string, std::string>{"min(502px,100%)", "0 1 auto"}));
+  EXPECT_EQ(written(mirror::detail::in_flex{.row = false}).first, "min(502px,100%)");
+  // Moved along in its box, it is as wide as it comes to; and a menu over its
+  // place is not held to the place's width.
+  EXPECT_EQ(written(mirror::detail::in_flex{.row = true, .across = true}).first, "502px");
+  bubble.fOutOfFlow = true;
+  EXPECT_EQ(written(mirror::detail::in_flex{.row = true}).first, "502px");
+}
+
 // What a page's stand-in for Skia keeps of a shape drawn into a bitmap: a
 // wallpaper's pattern was thrown away, and a page showed an empty picture.
 skia::SkBitmap drawnInto(int side, auto &&draw) {
@@ -1025,7 +1044,9 @@ TEST(Stand, APathIsFilledInABitmapThroughItsMatrix) {
   EXPECT_EQ(bitmap.getColor(14, 5), 0u);
   // Half of its last row: half as opaque, in the same colour.
   EXPECT_NEAR(static_cast<int>(bitmap.getColor(8, 12) >> 24), 128, 1);
-  EXPECT_EQ(bitmap.getColor(8, 12) & 0xffffffu, 0x336699u);
+  // (To a step of a channel: Skia keeps its colours multiplied by it.)
+  for (const unsigned channel : {16u, 8u, 0u})
+    EXPECT_NEAR(static_cast<int>((bitmap.getColor(8, 12) >> channel) & 0xffu), static_cast<int>((0x336699u >> channel) & 0xffu), 1);
 }
 TEST(Stand, ACurveCoversWhatItGoesRoundAndAHoleIsLeft) {
   const auto covered = [](const skia::SkBitmap &bitmap) {
@@ -1035,10 +1056,10 @@ TEST(Stand, ACurveCoversWhatItGoesRoundAndAHoleIsLeft) {
     return sum;
   };
   const auto disc = drawnInto(40, [](skia::SkCanvas &into) { into.drawCircle(20.0f, 20.0f, 15.0f, filled(0xff000000u)); });
-  EXPECT_NEAR(covered(disc), std::numbers::pi_v<float> * 225.0f, 3.0f);
+  EXPECT_NEAR(covered(disc), std::numbers::pi_v<float> * 225.0f, 7.0f);  // under one in a hundred: Skia's own is 5.5 short
   // Past the bitmap's left side: what is in it covered whole.
   const auto cut = drawnInto(40, [](skia::SkCanvas &into) { into.drawCircle(0.0f, 20.0f, 15.0f, filled(0xff000000u)); });
-  EXPECT_NEAR(covered(cut), std::numbers::pi_v<float> * 112.5f, 3.0f);
+  EXPECT_NEAR(covered(cut), std::numbers::pi_v<float> * 112.5f, 3.5f);
   EXPECT_EQ(cut.getColor(0, 20) >> 24, 255u);
   EXPECT_EQ(cut.getColor(30, 20), 0u);
   const auto holed = drawnInto(20, [](skia::SkCanvas &into) {

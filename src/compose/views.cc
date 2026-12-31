@@ -558,6 +558,15 @@ template <class N> struct ClampedWidth : N {
   // column of 253, its colour stopping short of the edge beside it.
   void measure(const skia::SkRect& parent) {
     const std::uint64_t pass = scene::work::layoutPass();
+    // Laid out with room for anything, to learn how wide it would be: no
+    // window's width. Taken for one, the widest of the pass, a chat list that
+    // fills a phone's window was ten million wide, its times and its counts
+    // off the screen.
+    constexpr float kNoWindow = 1.0e6f;
+    if (parent.width() >= kNoWindow) {
+      if (fPass != pass) this->fState.fWidth = std::max(fLimit.wanted, fLimit.least);
+      return;
+    }
     fRoom = fPass == pass ? std::max(fRoom, parent.width()) : parent.width();
     fPass = pass;
     this->fState.fWidth = fLimit.whole ? fRoom
