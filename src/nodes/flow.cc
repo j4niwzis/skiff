@@ -68,9 +68,11 @@ template <class N> struct Flowing {
   // fixed siblings leave rather than the row's: a bubble beside an avatar's
   // room shrinks with the row instead of running past its end.
   [[nodiscard]] skia::SkRect boxFor(const skiff::scene::State &child, const skia::SkRect &box) const {
-    const float width = fAutoRoom >= 0.0f && child.fAutoSizeAxes.template has<skiff::scene::axis::x>()
-                            ? std::min(box.width(), fAutoRoom)
-                            : box.width();
+    const bool own = child.fAutoSizeAxes.template has<skiff::scene::axis::x>();
+    // Moved along in its box, it is as wide as it comes to, not as the box.
+    const float width = own && skiff::scene::stateOf(fNode).fScrollsAcross ? 1.0e7f
+                        : own && fAutoRoom >= 0.0f                         ? std::min(box.width(), fAutoRoom)
+                                                                           : box.width();
     if (child.fRelativeSizeAxes.template has<skiff::scene::axis::y>()) {
       return skia::SkRect::MakeXYWH(box.fLeft, box.fTop, width, box.height());
     }
@@ -384,7 +386,8 @@ template <class N> struct Flowing {
       skiff::scene::eachChild(fNode, [](auto &child) { shrink_to(skiff::scene::stateOf(child), 0.0f); });
     }
     const auto shown = measured(box);
-    if (!fOptions.wrap && !skiff::scene::stateOf(fNode).fAutoSizeAxes.template has<skiff::scene::axis::x>()) {
+    if (!fOptions.wrap && !skiff::scene::stateOf(fNode).fScrollsAcross &&
+        !skiff::scene::stateOf(fNode).fAutoSizeAxes.template has<skiff::scene::axis::x>()) {
       this->shrink_to_fit(box);
     }
     // Rows broken at the edge...

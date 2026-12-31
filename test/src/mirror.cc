@@ -307,6 +307,255 @@ TEST(Mirror, AViewsEndIsTheEnginesEnd) {
   EXPECT_FLOAT_EQ(tree.root().current(), end);
 }
 
+// A box round a view that scrolls, which says the view's offset as its own (a
+// list's place remembered): it is no view of the engine's. Its element a
+// pixel longer than it is tall, it was read as one at its end, and the list
+// was sent to its own at each frame.
+struct Around : scene::Node {
+  nodes::ScrollContainer<Plate> fView{Plate{}};
+  template <class F> void forEachChild(F &&f) { f(fView); }
+  float current() const { return fView.current(); }
+  float extent() const { return fView.extent(); }
+  void setCurrent(float to) { fView.setCurrent(to); }
+};
+TEST(Mirror, WhatIsRoundAViewIsNotScrolled) {
+  dom::reset();
+  scene::Scene tree(Around{});
+  tree.root().fView.apply({.width = 120.0f, .height = 20.0f});
+  const auto lay = [&] { (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(120.0f, 20.0f)); };
+  lay();
+  ASSERT_GT(tree.root().extent(), 5.0f);
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const dom::Handle around = shown.elementOf(tree.root().fState), view = shown.elementOf(tree.root().fView.fState);
+  ASSERT_NE(around, view);
+  // The reader scrolls the view a little; the box's own element is a pixel off.
+  for (int i = 0; i < 3; ++i) {
+    shown.readScrolled(tree.root(), [&](dom::Handle one) {
+      return one == view ? std::pair(4.0f, tree.root().extent()) : one == around ? std::pair(0.0f, 1.0f) : std::pair(0.0f, 0.0f);
+    });
+    lay();
+    shown.sync(tree.root());
+    EXPECT_FLOAT_EQ(tree.root().current(), 4.0f);
+  }
+}
+
+// A page that grows, and has a part at times: a box above, as tall as the
+// count says, a line of words shown at odd counts, a button in a row in a row.
+struct CountIsOdd {
+  bool operator()(const Count &now) const { return now.n % 2 == 1; }
+};
+inline auto growing() {
+  const auto still = [] { return c::column(c::vbox(0.0f), nodes::Text("still", 13.0f, 0xff000000u), nodes::Text("as it was", 13.0f, 0xff000000u)); };
+  return ::skiff::compose::build(c::state<Count>(
+      c::handlers(c::handle<Pressed>([] { return model::over<Count>([](Count now) { ++now.n; return now; }); })),
+      c::column(c::vbox(0.0f, {.fill = true}), c::bound<Count>(CountText()),
+                c::spec_for<Count>([](const Count &now) -> scene::Spec { return {.height = 10.0f + 30.0f * static_cast<float>(now.n)}; },
+                                   nodes::Box<>(0xff00ff00u)),
+                c::shown_for<Count>(CountIsOdd{}, nodes::Text("odd", 13.0f, 0xff000000u)),
+                c::row(c::hbox(4.0f, {.autoSize = scene::axes::kBoth}),
+                       c::row(c::hbox(4.0f, {.autoSize = scene::axes::kBoth}), c::onClick(Pressed{}, nodes::Text("+", 13.0f, 0xff0000ffu)))),
+                still(), still(), still(), still())));
+}
+// Between frames that are finished, only what changed is written again: a
+// page at rest, its root alone. And what comes of it is what writing it all
+// comes to.
+TEST(Mirror, OnlyWhatChangedIsWrittenAgain) {
+  dom::reset();
+  using Tree = decltype(growing());
+  bind::ModelOf<Tree> m;
+  scene::Scene tree(growing());
+  bind::Binding<bind::ModelOf<Tree>> binding;
+  mirror::Mirror shown;
+  double now = 0.0;
+  const auto frame = [&] {
+    binding.refresh(tree.root(), m);
+    tree.update(now += 16.0);
+    (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 600.0f));
+    shown.sync(tree.root());
+    (void)tree.finishFrame();
+    return shown.written();
+  };
+  const std::size_t all = frame();
+  ASSERT_GT(all, 15u);
+  (void)frame();
+  EXPECT_LE(frame(), 1u);
+  scene::State *plus = plusOf(tree.root());
+  ASSERT_NE(plus, nullptr);
+  const dom::Handle element = shown.elementOf(*plus);
+  const std::size_t held = shown.size();
+  std::string html;
+  for (const int n : {1, 2, 3}) {
+    ASSERT_TRUE(shown.press(tree.root(), m, element));
+    EXPECT_LT(frame(), all * 2 / 3) << "at " << n;
+    html = dom::dump(dom::root());
+    EXPECT_TRUE(html.contains(std::format(">{}<", n))) << html;
+    // The button went down with what is over it, and is found there.
+    const auto at = shown.toScene(element, 0.0f, 0.0f);
+    ASSERT_TRUE(at);
+    EXPECT_FLOAT_EQ(at->fX, plus->bounds().fLeft);
+    EXPECT_FLOAT_EQ(at->fY, plus->bounds().fTop);
+    // All of it written again says the same.
+    tree.repaintAll();
+    EXPECT_EQ(frame(), all);
+    EXPECT_EQ(dom::dump(dom::root()), html) << "at " << n;
+  }
+  EXPECT_EQ(shown.size(), held);
+  EXPECT_LE(frame(), 1u);
+}
+// Frames finished with nothing written between them -- a page hidden -- lose
+// nothing: the next pass goes everywhere.
+TEST(Mirror, WhatChangedUnseenIsWrittenOnceSeen) {
+  dom::reset();
+  using Tree = decltype(growing());
+  bind::ModelOf<Tree> m;
+  scene::Scene tree(growing());
+  bind::Binding<bind::ModelOf<Tree>> binding;
+  mirror::Mirror shown;
+  const auto frame = [&](bool seen) {
+    binding.refresh(tree.root(), m);
+    tree.update(0.0);
+    (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 600.0f));
+    if (seen) shown.sync(tree.root());
+    (void)tree.finishFrame();
+  };
+  frame(true);
+  frame(true);
+  ASSERT_TRUE(shown.press(tree.root(), m, shown.elementOf(*plusOf(tree.root()))));
+  frame(false);
+  frame(true);
+  EXPECT_TRUE(dom::dump(dom::root()).contains(">1<")) << dom::dump(dom::root());
+}
+// A row gone from a list is gone from the page, and one put elsewhere in it
+// keeps its element.
+using Named = std::pair<std::string, std::string>;
+inline constexpr auto make_named = [](const Named &one) {
+  return ::skiff::compose::build(c::row(c::hbox(0.0f), nodes::Text(one.second, 13.0f, 0xff000000u)));
+};
+TEST(Mirror, ARowGoneIsTakenOut) {
+  dom::reset();
+  using Rows = nodes::MemoRows<std::string, std::string, std::invoke_result_t<decltype(make_named), const Named &>, std::remove_cv_t<decltype(make_named)>>;
+  scene::Scene tree{Rows(make_named)};
+  mirror::Mirror shown;
+  const auto frame = [&](std::vector<std::string> names) {
+    (void)tree.root().read(names | std::views::transform([](const std::string &one) { return Named(one, one); }) | std::ranges::to<std::vector>());
+    tree.update(0.0);
+    (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 600.0f));
+    shown.sync(tree.root());
+    (void)tree.finishFrame();
+    return dom::dump(dom::root());
+  };
+  (void)frame({"ann", "bob", "cid"});
+  const std::size_t three = shown.size();
+  std::string html = frame({"cid", "ann"});
+  EXPECT_FALSE(html.contains(">bob<")) << html;
+  EXPECT_LT(html.find(">cid<"), html.find(">ann<")) << html;
+  EXPECT_LT(shown.size(), three);
+  html = frame({"cid", "bob", "ann"});
+  EXPECT_LT(html.find(">cid<"), html.find(">bob<")) << html;
+  EXPECT_LT(html.find(">bob<"), html.find(">ann<")) << html;
+  EXPECT_EQ(shown.size(), three);
+}
+
+// A line longer than its room is the browser's to scroll sideways, a
+// finger's gestures being its own; skiff's shift is not written over it.
+TEST(Mirror, ALongLineScrollsSideways) {
+  dom::reset();
+  c::SideScroll side(::skiff::compose::build(c::row(c::hbox(4.0f, {.autoSize = scene::axes::kBoth}), Plate{}, Plate{}, Plate{})));
+  side.apply({.width = 100.0f, .height = 40.0f});
+  scene::Scene tree(std::move(side));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(100.0f, 40.0f));
+  ASSERT_GT(tree.root().most(), 100.0f);
+  tree.root().scroll_by(50.0f);
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("overflow-x:auto;")) << html;
+  EXPECT_FALSE(html.contains("translate(-50px")) << html;
+}
+
+// Cards in a row that is as long as they are, put across a page narrower
+// than it (mux's themes): dragged to the left it goes along, and so with a
+// sideways wheel.
+TEST(Mirror, ARowOfCardsIsDraggedAlong) {
+  const auto card = [] {
+    return c::onClick(Pressed{}, c::column(c::vbox(0.0f, {.width = 92.0f, .height = 92.0f}), nodes::Text("one", 12.0f, 0xff000000u)));
+  };
+  auto line = c::side_scroll(c::row(c::hbox(6.0f) | c::content_x | c::content_y, card(), card(), card(), card(), card()));
+  scene::Scene tree(::skiff::compose::build(c::column(
+      c::vbox(0.0f) | c::fill_x | c::content_y,
+      c::styled({.fillX = true, .autoSize = scene::axes::kY, .margin = {4.0f, 16.0f, 8.0f, 16.0f}}, std::move(line)))));
+  const auto lay = [&] { (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(440.0f, 300.0f)); };
+  lay();
+  const auto shown = [&] {
+    std::string all;
+    const auto walk = [&](this const auto &self, auto &node, int depth) -> void {
+      const scene::State &state = scene::stateOf(node);
+      const skia::SkRect at = state.bounds();
+      all += std::format("{}{} {},{} {}x{} shift {}\n", std::string(depth, ' '), state.fScrollsAcross ? "along" : "node", at.fLeft, at.fTop,
+                         at.width(), at.height(), state.fShiftX);
+      if (depth < 4)
+        scene::eachChild(node, [&](auto &child) { self(child, depth + 1); });
+    };
+    walk(tree.root(), 0);
+    return all;
+  };
+  const std::string before = shown();
+  (void)tree.dispatchPointer(scene::pointer::down{300.0f, 40.0f, 1});
+  for (const float x : {290.0f, 270.0f, 250.0f, 230.0f})
+    (void)tree.dispatchPointer(scene::pointer::move{x, 40.0f});
+  (void)tree.dispatchPointer(scene::pointer::up{230.0f, 40.0f, 1});
+  lay();
+  EXPECT_NE(shown(), before) << before;
+}
+
+// A custom emoji among words: its picture in place of what stands for it,
+// the text held by a box as a program's is.
+struct Emoji {
+  static std::optional<scene::PillPicture> pill(std::string_view) { return std::nullopt; }
+  static const skia::Sp<skia::SkImage> *picture(std::string_view) {
+    static const skia::Sp<skia::SkImage> one = [] {
+      const std::array<std::uint8_t, 16> red{255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255};
+      return skia::imageFromRGBA(2, 2, red.data());
+    }();
+    return &one;
+  }
+};
+TEST(Mirror, ACustomEmojiIsAPicture) {
+  dom::reset();
+  nodes::BasicText<Emoji> said("so \u2003 it is", 14.0f, 0xff000000u);
+  said.setLinks({{.first = 3, .last = 6, .target = "mxc://example.org/cat", .picture = true}}, 0xff3366ccu);
+  scene::Scene tree(::skiff::compose::build(c::column(c::vbox(0.0f, {.fill = true}), std::move(said))));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  EXPECT_TRUE(html.contains("<img")) << html;
+  EXPECT_FALSE(html.contains("\u2003")) << html;
+}
+
+// A mention: its face at the start of its pill, in the room its text leaves.
+struct Faces {
+  static std::optional<scene::PillPicture> pill(std::string_view) {
+    return scene::PillPicture{.top = 0xff3366ccu, .bottom = 0xff112233u, .initials = "AB"};
+  }
+  static const skia::Sp<skia::SkImage> *picture(std::string_view) { return nullptr; }
+};
+TEST(Mirror, AMentionHasItsFace) {
+  dom::reset();
+  nodes::BasicText<Faces> said("to \u2003\u2002Ann, hello", 14.0f, 0xff000000u);
+  said.setLinks({{.first = 3, .last = 12, .target = "@ann:example.org", .pill = true}}, 0xff3366ccu);
+  scene::Scene tree(std::move(said));
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const std::string html = dom::dump(dom::root());
+  const auto face = html.find(">AB</span>"), pill = html.find("<a ");
+  ASSERT_NE(face, std::string::npos) << html;
+  ASSERT_NE(pill, std::string::npos) << html;
+  EXPECT_LT(face, pill) << html;
+}
+
 // A part placed out of its row's flow -- a face beside a bubble, in the
 // padding kept for it -- is placed from inside the padding, as skiff places
 // it: the engine's own place for it is from the padding's outer edge.

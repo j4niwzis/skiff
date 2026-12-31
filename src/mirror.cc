@@ -63,9 +63,17 @@ struct in_flex {
   // Its own padding: a part out of its flow is placed in what the padding
   // leaves, where the engine places it from the padding's outer edge.
   scene::Margin padding{};
+  // The engine moves what it holds sideways (State::fScrollsAcross): skiff's
+  // own shift of it is not written too.
+  bool across = false;
+  friend bool operator==(const in_flex &, const in_flex &) = default;
 };
-struct in_cell {};
-struct in_scroll {};
+struct in_cell {
+  friend bool operator==(in_cell, in_cell) = default;
+};
+struct in_scroll {
+  friend bool operator==(in_scroll, in_scroll) = default;
+};
 using Holder = spl::variant<in_flex, in_cell, in_scroll>;
 inline constexpr skiff::web::Part kField{0xfffffff0u}, kPlaceholder{0xfffffff1u};
 
@@ -202,7 +210,8 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
   // already applies that displacement through scrollTop; a transform here
   // scrolled the same contents twice, beneath neighbouring panels.
   const bool scrolled = spl::visit(spl::overloaded{[](const in_scroll &) { return true; }, [](const auto &) { return false; }}, holder);
-  const float dx = (flowed ? 0.0f : s.fX) + (scrolled ? 0.0f : s.fShiftX);
+  const bool across = spl::visit(spl::overloaded{[](const in_flex &flow) { return flow.across; }, [](const auto &) { return false; }}, holder);
+  const float dx = (flowed ? 0.0f : s.fX) + (scrolled || across ? 0.0f : s.fShiftX);
   const float dy = (flowed ? 0.0f : s.fY) + (scrolled ? 0.0f : s.fShiftY);
   if (dx != 0.0f || dy != 0.0f) transform.values.emplace_back(css::translate{css::pixels{dx}, css::pixels{dy}});
   if (s.fScale != 1.0f) transform.values.emplace_back(css::scale{s.fScale});
@@ -221,6 +230,15 @@ inline void stateOf(Markup &m, const scene::State &s, const Holder &holder) {
 // on a faint plate; a quote in the quote's colour; a stretch pointed at on
 // a plate of it; a spoiler hidden under a plate; its own colour and plate;
 // a heading's size; a link in the links' colour, a mention on a plate.
+// What a text's links show, asked of the text: a custom emoji's picture, a
+// pill's face.
+inline constexpr std::uint32_t kFaces = 1u << 20;  // the faces' parts, past every run's
+template <class Picture, class Pill> struct LinkPictures {
+  Picture picture;
+  Pill face;
+  [[nodiscard]] const skia::SkImage *operator()(const scene::TextLink &link) const { return picture(link); }
+  [[nodiscard]] std::optional<scene::PillPicture> pill(const scene::TextLink &link) const { return face(link); }
+};
 template <class PictureOf>
 void runsOf(Markup &m, const scene::look::words &words, PictureOf &&pictureOf, std::vector<std::pair<std::uint32_t, const skia::SkImage *>> &pictures) {
   std::vector<std::size_t> cuts{0, words.text.size()};
@@ -265,6 +283,38 @@ void runsOf(Markup &m, const scene::look::words &words, PictureOf &&pictureOf, s
         continue;
       }
     }
+    // A pill's face, at its start, in the room its text leaves for it: over
+    // the plate of the run after it, taking none of the line itself.
+    if (link && link->pill && from == link->first)
+      if (const auto look = pictureOf.pill(*link)) {
+        const float side = words.size * 1.5f - 4.0f;
+        const bool pictured = look->picture != nullptr && *look->picture;
+        const std::uint32_t face = kFaces + part;
+        m.inner(pictured ? "img" : "span", skiff::web::Part{face}, [&](Markup &disc) {
+          disc.style(css::position{css::relative{}});
+          disc.style(css::width{css::pixels{side}});
+          disc.style(css::height{css::pixels{side}});
+          disc.style(css::margin{css::sides{css::zero{}, css::pixels{-side - 1.0f}, css::zero{}, css::pixels{1.0f}}});
+          disc.style(css::border_radius{css::sides{css::percent{50}}});
+          disc.style(css::vertical_align{css::middle{}});
+          disc.style(css::pointer_events{css::none{}});
+          if (pictured) {
+            disc.style(css::object_fit{css::cover{}});
+            disc.attr("alt", "");
+            disc.attr("data-skiff-picture", std::to_string((*look->picture)->uniqueID()));
+          } else {
+            disc.style(css::display{css::inline_flex{}});
+            disc.style(css::align_items{css::center{}});
+            disc.style(css::justify_content{css::center{}});
+            disc.style(css::background_image{css::linear_gradient{css::argb{look->top}, css::argb{look->bottom}}});
+            disc.style(css::color{css::argb{0xffffffffu}});
+            disc.style(css::font_size{css::pixels{side * 0.4f}});
+            disc.style(css::font_weight{css::bold{}});
+            disc.text(look->initials);
+          }
+        });
+        if (pictured) pictures.emplace_back(face, look->picture->get());
+      }
     m.inner(link ? "a" : "span", skiff::web::Part{part}, [&](Markup &run) {
       run.text(words.text.substr(from, to - from));
       const scene::Colour colour = link ? words.linkColour : style.colour.value_or(style.quote ? words.quoteColour : words.colour);
@@ -289,9 +339,12 @@ void runsOf(Markup &m, const scene::look::words &words, PictureOf &&pictureOf, s
       if (link) {
         run.attr("href", link->target);
         if (link->pill) {
-          run.style(css::background_color{css::argb{(words.linkColour & 0x00ffffffu) | 0x29000000u}});
+          // Its plate as the text draws it: half as tall again as its
+          // letters, a pixel past them, in the link's colour at 0.18.
+          run.style(css::background_color{css::argb{(words.linkColour & 0x00ffffffu) | 0x2e000000u}});
           run.style(css::border_radius{css::sides{css::pixels{999}}});
-          run.style(css::padding{css::sides{css::zero{}, css::pixels{6}}});
+          run.style(css::padding{css::sides{css::pixels{1}, css::pixels{1}}});
+          run.style(css::white_space{css::nowrap{}});
         }
       }
     });
@@ -326,7 +379,7 @@ template <class PictureOf>
                                       m.style(css::display{css::block{}});
                                       m.style(css::white_space{css::pre_wrap{}});
                                       m.style(css::font_size{css::pixels{words.size}});
-                                      m.style(css::line_height{1.25f});
+                                      m.style(css::line_height{std::ranges::any_of(words.links, &scene::TextLink::pill) ? 1.5f : 1.25f});
                                       m.style(css::color{css::argb{words.colour}});
                                       if (words.bold) m.style(css::font_weight{css::bold{}});
                                       if (words.monospace) m.style(css::font_family{css::monospace{}});
@@ -829,12 +882,25 @@ struct SceneScroll {
 // A scene's tree, mirrored: one element per node, kept by the node's id,
 // written again only where what it is changed, made where new, dropped where
 // gone. Whatever drives the program refreshes its bindings, then sync()s.
+//
+// Where the host ends its frames (Scene::finishFrame, once after each sync),
+// only what changed is looked at: the scene's own set of marked nodes and the
+// way down to them, as its walks go by -- what was not marked is not drawn
+// again in a window either. Every node was described anew at every frame and
+// compared with what was shown: a page standing still, a chat open in it,
+// kept its browser's thread busy for nineteen twentieths of the time.
 class Mirror {
 public:
   explicit Mirror(dom::Handle into = dom::root()) : fInto(into) {}
 
   template <class Root> void sync(Root &root) {
     ++fPass;
+    // One frame finished since the last pass, no more: the marks are what
+    // changed since it. Else -- a host that finishes none, or one while
+    // nothing was shown -- everything.
+    fWhole = scene::work::walkingFull() || scene::work::frameNumber() != fFrame + 1;
+    fFrame = scene::work::frameNumber();
+    fWritten = 0;
     fAtRoot = true;
     const dom::Handle top = this->visit(root, detail::in_cell{});
     this->order(fInto, std::vector<dom::Handle>{top});
@@ -842,11 +908,14 @@ public:
     // an empty or detached viewport was clamped to zero on its first frame.
     for (const auto &[element, offset] : std::exchange(fScrollDue, {}))
       dom::scrollTo(element, offset);
+    const std::vector<dom::Handle> gone = std::exchange(fGone, {});
+    if (!fWhole) {
+      for (const dom::Handle one : gone) this->drop(one);
+      return;
+    }
     std::erase_if(fShown, [&](auto &kept) {
       if (kept.second.seen == fPass) return false;
-      fNodeOf.erase(kept.second.handle);
-      for (const auto &[part, h] : kept.second.inner) { fNodeOf.erase(h); dom::destroy(h); }
-      dom::destroy(kept.second.handle);
+      this->forget(kept.second);
       return true;
     });
   }
@@ -937,7 +1006,10 @@ public:
   // its edge asked for, what is read -- goes by the engine's scrolling.
   template <class Root, class ScrolledOf> void readScrolled(Root &root, ScrolledOf &&scrolledOf) {
     fExtentsKnown = std::same_as<std::remove_cvref_t<std::invoke_result_t<ScrolledOf &, dom::Handle>>, std::pair<float, float>>;
-    this->readIn(root, scrolledOf);
+    // The tree is gone through for them only where one moved.
+    if (std::ranges::any_of(fShown | std::views::values | std::views::filter(&Shown::scrolls),
+                            [&](const Shown &shown) { return mayHaveMoved(shown, detail::engineScroll(scrolledOf(shown.handle))); }))
+      this->readIn(root, scrolledOf);
   }
 
   // A point in an element, from its box's corner, where skiff has it: in
@@ -947,10 +1019,17 @@ public:
   [[nodiscard]] std::optional<skia::SkPoint> toScene(dom::Handle element, float x, float y) const {
     const auto found = fNodeOf.find(element);
     if (found == fNodeOf.end()) return std::nullopt;
-    const auto shown = fShown.find(found->second);
-    if (shown == fShown.end()) return std::nullopt;
+    if (!fShown.contains(found->second)) return std::nullopt;
+    // Its box's corner: from each holder's, up to the root -- a holder moved
+    // takes what it holds along, which is not written again for it.
+    skia::SkPoint corner = skia::SkPoint::Make(0.0f, 0.0f);
+    for (auto at = fShown.find(found->second); at != fShown.end(); at = fShown.find(at->second.holder)) {
+      corner.fX += at->second.within.fX;
+      corner.fY += at->second.within.fY;
+      if (at->second.holder == 0) break;
+    }
     const scene::work::Offset moved = scene::work::drawnOffset(found->second);
-    return skia::SkPoint::Make(shown->second.bounds.fLeft + moved.x + x, shown->second.bounds.fTop + moved.y + y);
+    return skia::SkPoint::Make(corner.fX + moved.x + x, corner.fY + moved.y + y);
   }
 
   // The element a node is, where it is shown.
@@ -971,6 +1050,9 @@ public:
   [[nodiscard]] std::vector<std::string> takeNotNative() { return std::exchange(fNotNativeNew, {}); }
   // How many nodes painting themselves were written as elements, all told.
   [[nodiscard]] std::size_t recorded() const noexcept { return fRecorded; }
+  // How many nodes the last pass wrote: described, and compared with what is
+  // shown.
+  [[nodiscard]] std::size_t written() const noexcept { return fWritten; }
 
 private:
   struct Shown {
@@ -984,8 +1066,15 @@ private:
     float scrolled = 0.0f;
     bool atEnd = false;
     std::optional<float> engine;
-    // Where skiff laid the node out, as last written.
-    skia::SkRect bounds = skia::SkRect::MakeEmpty();
+    // Where skiff laid the node out: from its holder's corner, and the holder
+    // (0 for the root, whose corner is the page's).
+    skia::SkPoint within = skia::SkPoint::Make(0.0f, 0.0f);
+    scene::NodeId holder = 0;
+    // How its holder held it as it was last written.
+    detail::Holder held;
+    // Whether it is the view that scrolls, not what is round one and says how
+    // far it is scrolled: a box that remembers its list's offset.
+    bool scrolls = false;
     // The pictures given, by the element each was given to: its key.
     std::vector<std::pair<dom::Handle, std::uint32_t>> pictures;
     std::uint64_t seen = 0;
@@ -996,10 +1085,12 @@ private:
   // press, and its children in their order.
   template <class N> dom::Handle visit(N &node, const detail::Holder &holder) {
     // Its children where they are: what a move still owes them, paid.
+    if (const auto kept = this->unchanged(node.fState.fId, holder)) return *kept;
     scene::detail::settle(node);
     return this->write(node.fState, node.look(), node.acceptsInput(), holder, [&](auto &&each) { scene::eachChild(node, each); },
                        [&](Markup &into, Pictures &pictures) { return this->record(node, into, pictures); }, [&] { return scrolledOf(node); },
-                       [&](const scene::TextLink &link) { return pictureOf(node, link); });
+                       detail::LinkPictures{[&](const scene::TextLink &link) { return pictureOf(node, link); },
+                                            [&](const scene::TextLink &link) { return pillOf(node, link); }});
   }
   // A text's link's picture (a custom emoji), where the node is a text.
   template <class N> [[nodiscard]] static const skia::SkImage *pictureOf(N &node, const scene::TextLink &link) {
@@ -1007,6 +1098,12 @@ private:
       return node.pictureOf(link);
     else
       return nullptr;
+  }
+  template <class N> [[nodiscard]] static std::optional<scene::PillPicture> pillOf(N &node, const scene::TextLink &link) {
+    if constexpr (requires(const N &n) { { n.pillOf(link) } -> std::convertible_to<std::optional<scene::PillPicture>>; })
+      return node.pillOf(link);
+    else
+      return std::nullopt;
   }
   // How far a view that scrolls is scrolled, as skiff has it: none for what
   // does not scroll.
@@ -1018,13 +1115,15 @@ private:
   }
   dom::Handle visit(scene::AnyNodeRef &ref, const detail::Holder &holder) {
     scene::ErasedNode node(ref);
+    if (const auto kept = this->unchanged(node.fState.fId, holder)) return *kept;
     scene::detail::settle(node);
     return this->write(node.fState, node.look(), node.acceptsInput(), holder, [&](auto &&each) { node.forEachChild(each); },
                        [&](Markup &into, Pictures &pictures) { return this->recordErased(node, into, pictures); },
                        [&] {
                          return node.scrollOffset().transform([&](float offset) { return detail::SceneScroll{offset, node.scrollExtent()}; });
                        },
-                       [](const scene::TextLink &) -> const skia::SkImage * { return nullptr; });
+                       detail::LinkPictures{[&](const scene::TextLink &link) { return node.pictureOf(link); },
+                                            [&](const scene::TextLink &link) { return node.pillOf(link); }});
   }
   // A node that paints itself, recorded as elements where all it paints has
   // one (HtmlPainter); whether it was. Else -- a path, a picture; an erased
@@ -1085,13 +1184,41 @@ private:
     return true;
   }
 
+  // The element of a node not marked since the last pass, held as it was: it
+  // and all under it are as they are shown. The root is always written.
+  [[nodiscard]] std::optional<dom::Handle> unchanged(scene::NodeId id, const detail::Holder &holder) {
+    if (fWhole || fAtRoot || scene::work::visit(id)) return std::nullopt;
+    const auto found = fShown.find(id);
+    if (found == fShown.end() || !(found->second.held == holder)) return std::nullopt;
+    found->second.seen = fPass;
+    return found->second.handle;
+  }
+  // What a node was shown as, taken out of the page.
+  void forget(const Shown &shown) {
+    fNodeOf.erase(shown.handle);
+    for (const auto &[part, h] : shown.inner) { fNodeOf.erase(h); dom::destroy(h); }
+    dom::destroy(shown.handle);
+  }
+  // An element its holder no longer has, and all in it -- but what this pass
+  // came to elsewhere, under another holder.
+  void drop(dom::Handle handle) {
+    const auto node = fNodeOf.find(handle);
+    if (node == fNodeOf.end()) return;
+    const auto found = fShown.find(node->second);
+    if (found == fShown.end() || found->second.seen == fPass) return;
+    const std::vector<dom::Handle> children = std::move(found->second.children);
+    this->forget(found->second);
+    fShown.erase(found);
+    for (const dom::Handle child : children) this->drop(child);
+  }
+
   template <class Children, class Records, class Scrolled, class PictureOf>
   dom::Handle write(const scene::State &state, const scene::Look &look, bool pressable, const detail::Holder &holder,
                     Children &&children, Records &&records, Scrolled &&scrolled, PictureOf &&pictureOf) {
     Markup now;
     Pictures pictures;
     detail::Holder theirs = detail::kindOf(now, look, pictureOf, pictures);
-    spl::visit(spl::overloaded{[&](detail::in_flex &flow) { flow.padding = state.fPadding; }, [](auto &) {}}, theirs);
+    spl::visit(spl::overloaded{[&](detail::in_flex &flow) { flow.padding = state.fPadding; flow.across = state.fScrollsAcross; }, [](auto &) {}}, theirs);
     detail::stateOf(now, state, holder);
     // Text's pixel size was measured by skiff's font stack. Let this
     // engine measure it: its font metrics and line breaks can differ.
@@ -1127,6 +1254,15 @@ private:
                                 now.style(css::overflow_x{css::hidden{}});
                                 now.style(css::overflow_y{css::auto_{}});
                               }, [](const auto &) {}}, look);
+    // A line longer than its room: the engine's to move, by a finger, a
+    // sideways wheel or its thin bar. Skiff's own gesture never saw a finger's
+    // -- the browser takes it -- and the last themes were out of reach.
+    if (state.fScrollsAcross) {
+      now.eraseStyle<css::overflow>();
+      now.style(css::overflow_x{css::auto_{}});
+      now.style(css::overflow_y{css::hidden{}});
+      now.style(css::scrollbar_width{css::thin{}});
+    }
     // The root: the whole page, whatever its own size says -- the scene gives
     // it the window's box by hand, not by a size of its own, and written as
     // its State has it, it was as big as its content, and everything sized
@@ -1135,7 +1271,8 @@ private:
     // its children -- not by its node's id: in a debug build the root is a
     // wrapper over held content, whose id (stateOf) is its content's, not the
     // wrapper's written here, and the root was never found.
-    if (std::exchange(fAtRoot, false)) {
+    const bool root = std::exchange(fAtRoot, false);
+    if (root) {
       now.style(css::width{css::percent{100}});
       now.style(css::height{css::percent{100}});
     }
@@ -1181,7 +1318,8 @@ private:
     // following its end), written to the engine.
     // At its end, to the engine's end: the offset skiff's own end is at
     // stopped short of it, or past it.
-    if (const std::optional<detail::SceneScroll> at_now = scrolled()) {
+    shown.scrolls = scrolls;
+    if (const std::optional<detail::SceneScroll> at_now = scrolls ? scrolled() : std::nullopt) {
       const bool end = fExtentsKnown && at_now->atEnd();
       if (std::abs(at_now->offset - shown.scrolled) > 0.5f || (end && !shown.atEnd)) {
         fScrollDue.emplace_back(shown.handle, end ? -1.0f : at_now->offset);
@@ -1191,7 +1329,12 @@ private:
       shown.atEnd = end;
     }
     shown.seen = fPass;
-    shown.bounds = state.fBounds;
+    shown.held = holder;
+    if (root) {
+      shown.within = skia::SkPoint::Make(state.fBounds.fLeft, state.fBounds.fTop);
+      shown.holder = 0;
+    }
+    ++fWritten;
     skiff::web::detail::writeOwn(shown.handle, now, shown.markup);
     // The elements it makes in itself (what it paints, as elements): kept by
     // their part, written where they changed, made where new, dropped where
@@ -1224,7 +1367,17 @@ private:
     // Children: each visited, then put in their order where it moved. The
     // map may grow as they are visited: nothing of it held across.
     std::vector<dom::Handle> handles;
-    children([&](auto &child) { handles.push_back(this->visit(child, theirs)); });
+    children([&](auto &child) {
+      handles.push_back(this->visit(child, theirs));
+      // Where in this one it is: of each, written now or not -- this one's
+      // corner may have moved without it.
+      const auto id = fNodeOf.find(handles.back());
+      if (id == fNodeOf.end()) return;
+      Shown &held = fShown.at(id->second);
+      const skia::SkRect box = scene::stateOf(child).fBounds;
+      held.within = skia::SkPoint::Make(box.fLeft - state.fBounds.fLeft, box.fTop - state.fBounds.fTop);
+      held.holder = state.fId;
+    });
     this->order(handle, std::move(handles));
     return handle;
   }
@@ -1255,6 +1408,10 @@ private:
     if (selected) return;
     node.forEachChild([&](scene::AnyNodeRef &child) { this->selectIn(child, id, anchor, caret, selected); });
   }
+  // Whether moved(), below, has anything to say of a view, or to note.
+  [[nodiscard]] static bool mayHaveMoved(const Shown &shown, const detail::EngineScroll &engine) {
+    return !shown.engine || std::abs(engine.offset - *shown.engine) > 0.5f || (shown.atEnd && engine.known() && !engine.atEnd());
+  }
   // A view as the engine has it now: where skiff's goes for it, where the
   // reader moved it. Near its end, as far from skiff's end as it is from the
   // engine's -- at the end, at the end: read as an offset, a chat at its
@@ -1282,7 +1439,9 @@ private:
   }
   template <class N, class ScrolledOf> void readIn(N &node, ScrolledOf &scrolledOf) {
     if constexpr (requires(N &n) { n.setCurrent(0.0f); { n.current() } -> std::convertible_to<float>; n.extent(); }) {
-      if (const auto found = fShown.find(node.fState.fId); found != fShown.end())
+      // (Not a box round it: its element, a pixel longer than it is tall, was
+      // read as a view at its end, and the list in it sent to its own.)
+      if (const auto found = fShown.find(node.fState.fId); found != fShown.end() && found->second.scrolls)
         if (const auto to = this->moved(found->second, detail::engineScroll(scrolledOf(found->second.handle)), {node.current(), node.extent()}))
           node.setCurrent(*to);
     }
@@ -1291,7 +1450,9 @@ private:
   template <class ScrolledOf> void readIn(scene::AnyNodeRef &ref, ScrolledOf &scrolledOf) {
     scene::ErasedNode node(ref);
     if (const auto offset = node.scrollOffset())
-      if (const auto found = fShown.find(node.fState.fId); found != fShown.end())
+      // (Not a box round it: its element, a pixel longer than it is tall, was
+      // read as a view at its end, and the list in it sent to its own.)
+      if (const auto found = fShown.find(node.fState.fId); found != fShown.end() && found->second.scrolls)
         if (const auto to = this->moved(found->second, detail::engineScroll(scrolledOf(found->second.handle)), {*offset, node.scrollExtent()}))
           node.setScrollOffset(*to);
     node.forEachChild([&](scene::AnyNodeRef &child) { this->readIn(child, scrolledOf); });
@@ -1300,6 +1461,9 @@ private:
   void order(dom::Handle parent, std::vector<dom::Handle> children) {
     std::vector<dom::Handle> &was = parent == fInto ? fTop : fShown.at(fNodeOf.at(parent)).children;
     if (was == children) return;
+    // Those no longer among them: taken out once the pass is done, unless it
+    // comes to them under another holder.
+    std::ranges::copy_if(was, std::back_inserter(fGone), [&](dom::Handle one) { return !std::ranges::contains(children, one); });
     for (dom::Handle child : children) dom::append(parent, child);
     was = std::move(children);
   }
@@ -1307,6 +1471,13 @@ private:
   dom::Handle fInto;
   std::vector<std::pair<dom::Handle, float>> fScrollDue;
   std::uint64_t fPass = 0;
+  // Whether this pass goes everywhere, the frame it is of, and how many nodes
+  // it wrote.
+  bool fWhole = true;
+  std::uint64_t fFrame = 0;
+  std::size_t fWritten = 0;
+  // Elements their holders no longer have, found by this pass.
+  std::vector<dom::Handle> fGone;
   // Whether the engine says where its views end (readScrolled).
   bool fExtentsKnown = false;
   // The next element written is the root's (sync): the whole page.

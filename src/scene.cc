@@ -1318,6 +1318,9 @@ public:
   // not where the spec is applied, which knows neither.
   std::string_view fSizingConflict;
   std::optional<Cursor> fCursor;  // none said: that of what it is in
+  // Moved sideways in its box, longer than it (compose's SideScroll): on a
+  // page, by the browser, which has a finger's gestures first.
+  bool fScrollsAcross = false;
   float fCornerRadius = 0.0f;
   std::optional<Corners> fCorners;
   std::optional<Tail> fTail;
@@ -4904,6 +4907,12 @@ template <class Handler, class N> struct FamilyTag {};
 template <class Handler, class N>
 inline constexpr bool kOffered = requires(typename Handler::template Probe<N> &p, typename Handler::ReplyType &r) {
   Handler::ask(p, ConvertsToAny<FamilyTag<Handler, N>>{}, ConvertsToAny<FamilyTag<Handler, N>>{}, r);
+} || requires(typename Handler::template Probe<N> &p, typename Handler::ReplyType &r) {
+  // And in a phase: a handler of any phase, held to some by a constraint,
+  // turns the stand-in away before it is asked for its event. A row moved
+  // sideways (compose's SideScroll) has only such ones, and was given none
+  // of its presses, drags and wheels.
+  Handler::ask(p, phase::target{}, ConvertsToAny<FamilyTag<Handler, N>>{}, r);
 };
 template <class Handler, class N>
 struct TouchedOwn : std::bool_constant<kTouched<FamilyTag<Handler, N>, kOffered<Handler, N>>> {};
@@ -5191,6 +5200,9 @@ struct NodeOps {
   // engine must both follow a scene jump and give user scrolling back.
   std::optional<float> (*fScrollOffset)(void *);
   float (*fScrollExtent)(void *);  // its end, where it scrolls
+  // What a text's link shows: a custom emoji's picture, a pill's face.
+  const skia::SkImage *(*fLinkPicture)(void *, const TextLink &);
+  std::optional<PillPicture> (*fLinkPill)(void *, const TextLink &);
   void (*fSetScrollOffset)(void *, float);
   bool (*fEditField)(void *, std::string_view);
   bool (*fSelectField)(void *, std::size_t, std::size_t);
@@ -5412,6 +5424,18 @@ inline constexpr NodeOps kNodeOps{
       else
         return 0.0f;
     },
+    +[](void *n, const TextLink &link) -> const skia::SkImage * {
+      if constexpr (requires(const T &node) { { node.pictureOf(link) } -> std::convertible_to<const skia::SkImage *>; })
+        return nodeAs<T>(n).pictureOf(link);
+      else
+        return nullptr;
+    },
+    +[](void *n, const TextLink &link) -> std::optional<PillPicture> {
+      if constexpr (requires(const T &node) { { node.pillOf(link) } -> std::convertible_to<std::optional<PillPicture>>; })
+        return nodeAs<T>(n).pillOf(link);
+      else
+        return std::nullopt;
+    },
     +[](void *n, float offset) {
       if constexpr (requires(T &node) { node.setCurrent(offset); node.extent(); })
         nodeAs<T>(n).setCurrent(offset);
@@ -5569,6 +5593,8 @@ public:
   [[nodiscard]] Look look() const { return fOps->fLook(fNode); }
   [[nodiscard]] std::optional<float> scrollOffset() const { return fOps->fScrollOffset(fNode); }
   [[nodiscard]] float scrollExtent() const { return fOps->fScrollExtent(fNode); }
+  [[nodiscard]] const skia::SkImage *pictureOf(const TextLink &link) const { return fOps->fLinkPicture(fNode, link); }
+  [[nodiscard]] std::optional<PillPicture> pillOf(const TextLink &link) const { return fOps->fLinkPill(fNode, link); }
   void setScrollOffset(float offset) { fOps->fSetScrollOffset(fNode, offset); }
   bool editField(std::string_view value) { return fOps->fEditField(fNode, value); }
   bool selectField(std::size_t anchor, std::size_t caret) { return fOps->fSelectField(fNode, anchor, caret); }
@@ -7128,6 +7154,9 @@ template <class N> void enter(region &r, N &node, State *known = nullptr) {
 // comes to laid out with room enough (on one line, a text), a column's its
 // widest child's, a row's its children's side by side; padding added, held
 // to its least and most.
+// Room enough for anything: what a node is laid out in to learn how wide it
+// would be.
+inline constexpr float kRoomEnough = 1.0e7f;
 template <class N> float prefOf(region &r, std::uint32_t at, N &node) {
   if (r.slots[at].asked)
     return r.slots[at].pref;
@@ -7156,7 +7185,7 @@ template <class N> float prefOf(region &r, std::uint32_t at, N &node) {
     // Said by itself, a text's glyphs on one line: not laid out to learn it.
     out = natural;
   } else if (r.slots[at].of == kind::edge) {
-    constexpr float kRoom = 1.0e7f;
+    constexpr float kRoom = kRoomEnough;
     // As wide as it would be, not as far as a row told it to give way: what
     // it gives way from (giveWidths), each layout the same.
     State &kept = (*r.slots[at].state);
@@ -7310,7 +7339,12 @@ template <class N> void giveWidths(region &r, std::uint32_t at, N &node) {
         ++growers;
         taken += one.fMargin.totalX();
       } else {
-        r.slots[child].width = widthIn(r, child, each, std::max(0.0f, inner - one.fMargin.totalX()));
+        // In a box it is moved along in, what sizes itself is as wide as it
+        // comes to, not as the box (State::fScrollsAcross): held to the box,
+        // a row of cards said it was no longer than its room, and nothing
+        // was left to move.
+        const float along = s.fScrollsAcross && one.fAutoSizeAxes.template has<axis::x>() ? kRoomEnough : inner;
+        r.slots[child].width = widthIn(r, child, each, std::max(0.0f, along - one.fMargin.totalX()));
         taken += r.slots[child].width + one.fMargin.totalX();
       }
       child += r.slots[child].size;
@@ -7332,7 +7366,7 @@ template <class N> void giveWidths(region &r, std::uint32_t at, N &node) {
       if (!one.fGrowAxes.template has<axis::x>() && !one.fAutoSizeAxes.template has<axis::x>())
         fixed += one.fRelativeSizeAxes.template has<axis::x>() ? inner * one.fWidth : one.fWidth;
     });
-    const float autoRoom = std::max(0.0f, inner - fixed);
+    const float autoRoom = s.fScrollsAcross ? kRoomEnough : std::max(0.0f, inner - fixed);
     child = at + 1;
     eachChild(node, [&](auto &each) {
       State &one = (*r.slots[child].state);
@@ -7341,7 +7375,7 @@ template <class N> void giveWidths(region &r, std::uint32_t at, N &node) {
         return;
       }
       const bool content = one.fAutoSizeAxes.template has<axis::x>();
-      r.slots[child].room = content ? std::min(inner, autoRoom) : inner;
+      r.slots[child].room = !content ? inner : s.fScrollsAcross ? autoRoom : std::min(inner, autoRoom);
       // A grown child's width is written on it, as a flow writes it -- where
       // it is sized by what it holds as well, the flow lays it out at that,
       // in the room its fixed siblings leave, its share left as a gap.
@@ -7366,7 +7400,7 @@ template <class N> void giveWidths(region &r, std::uint32_t at, N &node) {
         child += r.slots[child].size;
       });
       const float excess = used - inner;
-      if (excess <= 0.5f)
+      if (excess <= 0.5f || s.fScrollsAcross)
         break;
       float giving = 0.0f;
       child = at + 1;

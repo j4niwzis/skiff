@@ -1709,7 +1709,9 @@ template <class List, class Corner, class Tell> struct WithWayDown : Box<List, C
 // of the row, not a choice.
 template <class Line> struct SideScroll : Box<Line> {
   explicit SideScroll(Line line, bool verticalWheel = false)
-      : Box<Line>(hbox(0.0f, {.masking = true}), std::move(line)), fVerticalWheel(verticalWheel) {}
+      : Box<Line>(hbox(0.0f, {.masking = true}), std::move(line)), fVerticalWheel(verticalWheel) {
+    this->fState.fScrollsAcross = true;
+  }
   [[nodiscard]] Line &line() { return std::get<0>(this->fParts); }
   [[nodiscard]] const Line &line() const { return std::get<0>(this->fParts); }
   // How far it goes along: what of the line is past its room.

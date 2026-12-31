@@ -568,6 +568,8 @@ public:
     const skia::Sp<skia::SkImage> *picture = fPictures.picture(link.target);
     return picture != nullptr && *picture ? picture->get() : nullptr;
   }
+  // A pill's face, as the text's Pictures say.
+  [[nodiscard]] std::optional<skiff::scene::PillPicture> pillOf(const Link &link) const { return fPictures.pill(link.target); }
   [[nodiscard]] float fontSize() const noexcept { return fSize; }
   [[nodiscard]] skia::SkColor colour() const noexcept { return fColour; }
   [[nodiscard]] bool bold() const noexcept { return fBold; }

@@ -19,6 +19,7 @@ using absolute = keyword<"absolute">;
 using flex_box = keyword<"flex">;
 using grid = keyword<"grid">;
 using block = keyword<"block">;
+using inline_flex = keyword<"inline-flex">;
 using webkit_box = keyword<"-webkit-box">;
 using none = keyword<"none">;
 using auto_ = keyword<"auto">;
@@ -58,6 +59,7 @@ using vertical = keyword<"vertical">;
 using middle = keyword<"middle">;
 using max_content = keyword<"max-content">;
 using fit_content = keyword<"fit-content">;
+using thin = keyword<"thin">;
 using anywhere = keyword<"anywhere">;
 using min_content = keyword<"min-content">;
 
@@ -73,7 +75,7 @@ struct calculated {
 };
 using Length = std::variant<zero, pixels, percent, vmax, calculated>;
 using Size = std::variant<zero, pixels, percent, vmax, calculated, auto_, max_content, min_content, fit_content>;
-using Display = std::variant<none, flex_box, grid, block, webkit_box>;
+using Display = std::variant<none, flex_box, grid, block, webkit_box, inline_flex>;
 using Alignment = std::variant<flex_start, flex_end, center, stretch, start, end>;
 using Justification = std::variant<flex_start, flex_end, center, space_between, space_around>;
 using Fit = std::variant<contain, cover, fill>;
@@ -193,6 +195,7 @@ using order = property<"order", int>;
 using overflow = property<"overflow", std::variant<hidden, auto_, visible>>;
 using overflow_x = property<"overflow-x", std::variant<hidden, auto_, visible>>;
 using overflow_y = property<"overflow-y", std::variant<hidden, auto_, visible>>;
+using scrollbar_width = property<"scrollbar-width", thin>;
 using overflow_wrap = property<"overflow-wrap", std::variant<break_word, anywhere>>;
 using transform = property<"transform", transforms>;
 using flex = property<"flex", flex_values>;
@@ -242,7 +245,7 @@ struct opaque {
 using Declaration = std::variant<position, display, width, height, min_width, min_height, max_width, max_height,
     left, top, margin, padding, padding_left, padding_right, box_sizing, border_radius, background_color,
     background, color, background_image, border, border_left, box_shadow, opacity, z_index, order,
-    overflow, overflow_x, overflow_y, overflow_wrap, transform, flex, flex_shrink, flex_direction, flex_wrap,
+    overflow, overflow_x, scrollbar_width, overflow_y, overflow_wrap, transform, flex, flex_shrink, flex_direction, flex_wrap,
     align_self, align_items, justify_self, justify_content, grid_area, gap, column_gap, row_gap, cursor,
     font_size, font_weight, font_style, font_family, line_height, white_space, text_decoration, text_overflow,
     user_select, object_fit, vertical_align, pointer_events, outline, resize, box_orient, line_clamp,
