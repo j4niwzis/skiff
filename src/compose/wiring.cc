@@ -1717,6 +1717,17 @@ template <class Line> struct SideScroll : Box<Line> {
   // How far it goes along: what of the line is past its room.
   [[nodiscard]] float most() const { return std::max(0.0f, line().bounds().width() - this->fState.contentBox().width()); }
   [[nodiscard]] float offset() const noexcept { return fGesture.offset(); }
+  // Where it is, how far it goes, and put there: a view that scrolls, to an
+  // engine that moves it itself (skiff.mirror). Not told where the browser had
+  // it, what was scrolled into view was still past its edge here, and a press
+  // on it found nothing.
+  [[nodiscard]] float current() const noexcept { return fGesture.offset(); }
+  [[nodiscard]] float extent() const { return most(); }
+  void setCurrent(float to) {
+    fGesture.setBounds(0.0f, most());
+    fGesture.jumpTo(to);
+    place();
+  }
   // A parent gesture moves the view while it holds the pointer itself.
   void scroll_by(float delta) {
     fGesture.setBounds(0.0f, most());

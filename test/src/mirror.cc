@@ -581,6 +581,56 @@ TEST(Mirror, ALongLineScrollsSideways) {
   EXPECT_FALSE(html.contains("translate(-50px")) << html;
 }
 
+// And skiff is told how far the browser has it: a press on what came into view
+// is on it.
+TEST(Mirror, WhatIsScrolledSidewaysIntoViewIsWhereItIsPressed) {
+  dom::reset();
+  c::SideScroll side(::skiff::compose::build(c::row(c::hbox(4.0f, {.autoSize = scene::axes::kBoth}), Plate{}, Plate{}, Plate{})));
+  side.apply({.width = 100.0f, .height = 40.0f});
+  scene::Scene tree(std::move(side));
+  const auto lay = [&] { (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(100.0f, 40.0f)); };
+  lay();
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  const dom::Handle along = shown.elementOf(tree.root().fState);
+  const float most = tree.root().most();
+  scene::State *last = nullptr;
+  scene::forEachNode<Plate>(tree.root(), [&](Plate &one) { last = &one.fState; });
+  ASSERT_NE(last, nullptr);
+  EXPECT_GT(shown.toScene(shown.elementOf(*last), 5.0f, 5.0f)->fX, 100.0f);
+  for (int i = 0; i < 2; ++i) {
+    shown.readScrolled(tree.root(), [&](dom::Handle one) { return one == along ? std::pair(most, most) : std::pair(0.0f, 0.0f); });
+    lay();
+    shown.sync(tree.root());
+  }
+  EXPECT_FLOAT_EQ(tree.root().offset(), most);
+  const auto at = shown.toScene(shown.elementOf(*last), 5.0f, 5.0f);
+  ASSERT_TRUE(at.has_value());
+  EXPECT_GE(at->fX, -20.0f);
+  EXPECT_LT(at->fX, 100.0f);
+  EXPECT_FALSE(dom::dump(along).contains("data-skiff-scroll")) << "the browser is not moved for what it moved itself";
+}
+
+// A list pulled down at its top goes past it a little, and springs back: it
+// is not sent to its end.
+TEST(Mirror, AListPulledPastItsTopStaysThere) {
+  dom::reset();
+  scene::Scene tree(nodes::ScrollContainer(::skiff::compose::build(
+      c::column(c::vbox(4.0f, {.fillX = true, .autoSize = scene::axes::kY}), Plate{}, Plate{}, Plate{}, Plate{}))));
+  tree.root().apply({.width = 400.0f, .height = 60.0f});
+  (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 60.0f));
+  ASSERT_GT(tree.root().extent(), 0.0f);
+  mirror::Mirror shown;
+  shown.sync(tree.root());
+  EXPECT_NE(tree.root().bounds().height(), 0.0f);
+  (void)tree.dispatchPointer(scene::pointer::down{40.0f, 5.0f, 1});
+  for (const float y : {15.0f, 30.0f, 50.0f})
+    (void)tree.dispatchPointer(scene::pointer::move{40.0f, y});
+  ASSERT_LT(tree.root().current(), 0.0f);
+  shown.sync(tree.root());
+  EXPECT_FALSE(dom::dump(dom::root()).contains("data-skiff-scroll=\"end\"")) << dom::dump(dom::root()).substr(0, 300);
+}
+
 // Cards in a row that is as long as they are, put across a page narrower
 // than it (mux's themes): dragged to the left it goes along, and so with a
 // sideways wheel.

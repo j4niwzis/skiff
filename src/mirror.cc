@@ -1380,12 +1380,17 @@ private:
     // following its end), written to the engine.
     // At its end, to the engine's end: the offset skiff's own end is at
     // stopped short of it, or past it.
-    shown.scrolls = scrolls;
+    // So with a line moved sideways.
+    const bool moves = scrolls || state.fScrollsAcross;
+    shown.scrolls = moves;
     shown.follows = follows;
-    if (const std::optional<detail::SceneScroll> at_now = scrolls ? scrolled() : std::nullopt) {
+    if (const std::optional<detail::SceneScroll> at_now = moves ? scrolled() : std::nullopt) {
       const bool end = follows && fExtentsKnown && at_now->atEnd();
       if (std::abs(at_now->offset - shown.scrolled) > 0.5f || (end && !shown.atEnd)) {
-        fScrollDue.emplace_back(shown.handle, end ? -1.0f : at_now->offset);
+        // Pulled past its start, it is at its start: below zero is the
+        // document's word for the end, and a list pulled down at its top was
+        // sent to its bottom.
+        fScrollDue.emplace_back(shown.handle, end ? -1.0f : std::max(0.0f, at_now->offset));
         shown.scrolled = at_now->offset;
         shown.engine.reset();
       }
