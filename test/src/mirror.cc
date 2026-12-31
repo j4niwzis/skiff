@@ -426,6 +426,56 @@ TEST(Mirror, WhatChangedUnseenIsWrittenOnceSeen) {
   frame(true);
   EXPECT_TRUE(dom::dump(dom::root()).contains(">1<")) << dom::dump(dom::root());
 }
+// A picture come for what looks it up as it is drawn: the program marks the
+// scene's root alone, and a window is repainted whole. So is the page.
+struct Late {
+  static std::optional<scene::PillPicture> pill(std::string_view) { return std::nullopt; }
+  static skia::Sp<skia::SkImage> &come() {
+    static skia::Sp<skia::SkImage> one;
+    return one;
+  }
+  static const skia::Sp<skia::SkImage> *picture(std::string_view) { return &come(); }
+  static scene::Waiters &waiting() {
+    static scene::Waiters all;
+    return all;
+  }
+  static scene::Waiters *pictureWaiters(std::string_view) { return &waiting(); }
+};
+TEST(Mirror, APictureComeLaterIsShown) {
+  dom::reset();
+  Late::come() = nullptr;
+  nodes::BasicText<Late> said("so \u2003 it is", 14.0f, 0xff000000u);
+  said.setLinks({{.first = 3, .last = 6, .target = "mxc://example.org/cat", .picture = true}}, 0xff3366ccu);
+  scene::Scene tree(::skiff::compose::build(c::column(c::vbox(0.0f, {.fill = true}), c::row(c::hbox(0.0f), std::move(said)))));
+  mirror::Mirror shown;
+  const auto frame = [&] {
+    tree.update(0.0);
+    (void)tree.layoutIfNeeded(skia::SkRect::MakeWH(400.0f, 300.0f));
+    shown.sync(tree.root());
+    (void)tree.finishFrame();
+    return dom::dump(dom::root());
+  };
+  (void)frame();
+  std::string html = frame();
+  EXPECT_FALSE(html.contains("<img")) << html;
+  const std::array<std::uint8_t, 4> red{255, 0, 0, 255};
+  Late::come() = skia::imageFromRGBA(1, 1, red.data());
+  tree.state().markDamaged();
+  html = frame();
+  EXPECT_TRUE(html.contains("<img")) << html;
+  (void)frame();
+  EXPECT_LE(shown.written(), 2u);  // the root, and what it holds
+  // Gone, and come again for those that waited for it alone: the text did,
+  // never drawn, only shown.
+  Late::come() = nullptr;
+  tree.state().markDamaged();
+  html = frame();
+  EXPECT_FALSE(html.contains("<img")) << html;
+  Late::come() = skia::imageFromRGBA(1, 1, red.data());
+  Late::waiting().wake();
+  html = frame();
+  EXPECT_TRUE(html.contains("<img")) << html;
+}
 // A row gone from a list is gone from the page, and one put elsewhere in it
 // keeps its element.
 using Named = std::pair<std::string, std::string>;

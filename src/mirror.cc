@@ -897,8 +897,10 @@ public:
     ++fPass;
     // One frame finished since the last pass, no more: the marks are what
     // changed since it. Else -- a host that finishes none, or one while
-    // nothing was shown -- everything.
-    fWhole = scene::work::walkingFull() || scene::work::frameNumber() != fFrame + 1;
+    // nothing was shown -- everything. And everything where the root itself
+    // is marked: a window is repainted whole then, which is how a program
+    // tells of what its nodes look up as they are drawn -- a picture come.
+    fWhole = scene::work::walkingFull() || scene::work::frameNumber() != fFrame + 1 || rootStateOf(root).fDamaged;
     fFrame = scene::work::frameNumber();
     fWritten = 0;
     fAtRoot = true;
@@ -1184,6 +1186,13 @@ private:
     return true;
   }
 
+  // The root's state, as the scene's walks have it (Scene::rootState).
+  template <class Root> [[nodiscard]] static const scene::State &rootStateOf(Root &root) {
+    if constexpr (scene::kErasedWalks)
+      return scene::stateOf(scene::AnyNodeRef::of(root));
+    else
+      return root.fState;
+  }
   // The element of a node not marked since the last pass, held as it was: it
   // and all under it are as they are shown. The root is always written.
   [[nodiscard]] std::optional<dom::Handle> unchanged(scene::NodeId id, const detail::Holder &holder) {
